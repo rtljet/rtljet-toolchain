@@ -511,31 +511,29 @@ def _compile_win_shim(
             )
 
 
-def _patch_windows_verilated_mk(verilated_mk: Path) -> None:
-    """Patch MSYS2 verilated.mk for portable Windows python + standalone static C++/GCC runtimes."""
+def _patch_windows_verilated_mk(verilated_mk: Path, *, has_libatomic: bool = True) -> None:
+    """Patch MSYS2 verilated.mk for portable Windows python, static runtimes, and GCC compatibility."""
     if not verilated_mk.is_file():
         return
     txt = verilated_mk.read_text(encoding="utf-8")
     # Avoid invoking broken Microsoft Store `python3.exe` alias; honor PYTHON3 env var if set
     txt = re.sub(r"^PYTHON3\s*=\s*.*$", "PYTHON3 ?= python", txt, flags=re.MULTILINE)
-    # Link libgcc & libstdc++ statically into compiled Verilator simulators so V<top>.exe runs standalone
-    def _add_static_flags(m: re.Match[str]) -> str:
-        cur = m.group(1).strip()
-        extra = "-static-libgcc -static-libstdc++"
-        if extra in cur:
-            return m.group(0)
-        return f"CFG_LDFLAGS_VERILATED = {cur} {extra}".rstrip()
 
-    txt_new, n_sub = re.subn(
-        r"^CFG_LDFLAGS_VERILATED\s*=\s*(.*)$",
-        _add_static_flags,
-        txt,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if n_sub == 0:
-        txt_new = txt + "\nCFG_LDFLAGS_VERILATED += -static-libgcc -static-libstdc++\n"
-    verilated_mk.write_text(txt_new, encoding="utf-8")
+    if not has_libatomic:
+        # Newer MSYS2/GCC toolchains (e.g. GCC 16 UCRT64) may not ship a separate libatomic archive
+        txt = re.sub(r"[ \t]+-latomic(?=[ \t\r]|$)", "", txt, flags=re.MULTILINE)
+        txt = re.sub(r"(?<==)[ \t]*-latomic(?=[ \t\r]|$)", "", txt, flags=re.MULTILINE)
+        print("[prune-windows] libatomic not found in UCRT64; stripped -latomic from verilated.mk")
+
+    # Append directly to LDFLAGS (works across all Verilator 5.x versions regardless of CFG_LDFLAGS_VERILATED)
+    static_marker = "# rtljet-toolchain standalone runtime linkage"
+    if static_marker not in txt:
+        txt = (
+            txt.rstrip()
+            + f"\n\n{static_marker}\n"
+            + "LDFLAGS += -static-libgcc -static-libstdc++\n"
+        )
+    verilated_mk.write_text(txt, encoding="utf-8")
 
 
 _WINDOWS_UCRT_BINS = (
@@ -661,6 +659,12 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
     triple_src = ucrt_src / "x86_64-w64-mingw32"
     if triple_src.is_dir():
         shutil.copytree(triple_src, ucrt_dst / "x86_64-w64-mingw32", symlinks=False, dirs_exist_ok=True)
+        triple_lib = ucrt_dst / "x86_64-w64-mingw32" / "lib"
+        if triple_lib.is_dir():
+            for dll_a in list(triple_lib.glob("*.dll.a")):
+                stem = dll_a.name.lower()[: -len(".dll.a")]
+                if stem in static_prefer_stems and (triple_lib / f"{stem}.a").is_file():
+                    dll_a.unlink()
 
     # Scan GCC internal executables (cc1plus.exe, cc1.exe, collect2.exe, lto1.exe) for DLL closure
     gcc_lib_dst = lib_dst / "gcc"
@@ -670,6 +674,38 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
             if (dll_a.parent / "libatomic.a").is_file():
                 dll_a.unlink()
         ucrt_seeds.extend(gcc_lib_dst.rglob("*.exe"))
+
+    # Locate libatomic anywhere in ucrt_src if not already staged in lib_dst / lib/gcc
+    def _has_staged_libatomic() -> bool:
+        if (lib_dst / "libatomic.a").is_file() or (lib_dst / "libatomic.dll.a").is_file():
+            return True
+        return gcc_lib_dst.is_dir() and any(
+            p.name.lower() in ("libatomic.a", "libatomic.dll.a") for p in gcc_lib_dst.rglob("libatomic*")
+        )
+
+    if not _has_staged_libatomic():
+        for cand in sorted(ucrt_src.rglob("libatomic.a")):
+            if cand.is_file():
+                shutil.copy2(cand, lib_dst / "libatomic.a")
+                print(f"[prune-windows] Found libatomic.a at {cand.relative_to(ucrt_src)}")
+                break
+        else:
+            for cand in sorted(ucrt_src.rglob("libatomic.dll.a")):
+                if cand.is_file():
+                    shutil.copy2(cand, lib_dst / "libatomic.dll.a")
+                    print(f"[prune-windows] Found libatomic.dll.a at {cand.relative_to(ucrt_src)}")
+                    for dll in sorted((ucrt_src / "bin").glob("libatomic*.dll")):
+                        shutil.copy2(dll, ucrt_bin_dst / dll.name)
+                    break
+
+    has_libatomic = _has_staged_libatomic()
+    key_libs = sorted(
+        p.name
+        for p in lib_dst.iterdir()
+        if p.is_file()
+        and any(p.name.lower().startswith(s) for s in ("libz.", "liblz4", "libzstd", "libpthread", "libwinpthread", "libatomic"))
+    )
+    print(f"[prune-windows] Key UCRT64 libs staged: {key_libs} (has_libatomic={has_libatomic})")
 
     n_ucrt_dlls = _copy_pe_dll_closure(
         ucrt_seeds,
@@ -691,7 +727,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
                 includer_dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(cand, includer_dst)
                 break
-    _patch_windows_verilated_mk(vshare_dst / "include" / "verilated.mk")
+    _patch_windows_verilated_mk(vshare_dst / "include" / "verilated.mk", has_libatomic=has_libatomic)
 
     # 5. Stage minimal MSYS2 POSIX utilities under canonical <root>/usr/bin layout so msys-2.0.dll resolves /tmp cleanly
     posix_dst = out_dir / "opt" / "posix"
