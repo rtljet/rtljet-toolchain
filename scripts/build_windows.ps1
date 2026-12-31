@@ -15,6 +15,7 @@ $StageParent = Join-Path $WorkDir "stage"
 $PkgName = "rtljet-toolchain-windows-x64-$ToolchainVersion"
 $StageDir = Join-Path $StageParent $PkgName
 $MetaJson = Join-Path $WorkDir "windows-x64.meta.json"
+$ComplianceJson = Join-Path $WorkDir "windows-x64.compliance.json"
 $OutArchive = Join-Path $DistDir "$PkgName.zip"
 
 New-Item -ItemType Directory -Force -Path $DlDir, $ExtDir, $StageParent, $DistDir | Out-Null
@@ -89,6 +90,7 @@ $PruneArgs = @(
   "--out-dir", $StageDir,
   "--repo-root", $RepoRoot,
   "--upstream-meta", $MetaJson,
+  "--compliance-meta-out", $ComplianceJson,
   "--version", $ToolchainVersion
 )
 if ($Msys2Root) { $PruneArgs += @("--msys2-root", $Msys2Root) }
@@ -118,6 +120,7 @@ print(f'[zip] Packed {out_zip.name} ({out_zip.stat().st_size / (1024*1024):.1f} 
 if ($LASTEXITCODE -ne 0) { throw "zip packing failed" }
 
 Copy-Item -Force $MetaJson (Join-Path $DistDir "windows-x64.meta.json")
+Copy-Item -Force $ComplianceJson (Join-Path $DistDir "windows-x64.compliance.json")
 
 # Clean-room archive roundtrip verification
 $VerifyDir = Join-Path $WorkDir ("verify_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))

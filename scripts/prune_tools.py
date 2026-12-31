@@ -11,9 +11,15 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import urllib.parse
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
+
+_MSYS2_SRC_SCHEME = "https"
+_MSYS2_SRC_HOST = "repo.msys2.org"
+_COPYLEFT_RE = re.compile(r"\b(?:A?L?GPL|MPL|GFDL|CDDL|CPL|EPL|CYGWIN)\b|CUSTOM", re.IGNORECASE)
 
 _ELF_MAGIC = b"\x7fELF"
 _DT_NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]")
@@ -185,7 +191,14 @@ def _copy_elf_closure(
     return copied_count
 
 
-def _copy_licenses(repo_root: Path, out_dir: Path, upstream_dirs: Iterable[Path]) -> None:
+def _copy_licenses(
+    repo_root: Path,
+    out_dir: Path,
+    *,
+    oss_root: Path,
+    llvm_root: Path,
+    include_linux_common_licenses: bool = False,
+) -> None:
     lic_dir = out_dir / "THIRD_PARTY_LICENSES"
     lic_dir.mkdir(parents=True, exist_ok=True)
     for name in ("LICENSE", "THIRD_PARTY_NOTICE.md"):
@@ -193,14 +206,129 @@ def _copy_licenses(repo_root: Path, out_dir: Path, upstream_dirs: Iterable[Path]
         if src.is_file():
             shutil.copy2(src, lic_dir / name)
 
-    for udir in upstream_dirs:
+    for label, udir in (("oss-cad-suite", oss_root), ("llvm", llvm_root)):
         if not udir.is_dir():
             continue
-        tag = udir.name
-        for pat in ("LICENSE*", "COPYING*", "NOTICE*"):
-            for p in udir.glob(pat):
+        sub_dst = lic_dir / label
+        for pat in ("LICENSE*", "COPYING*", "NOTICE*", "VERSION"):
+            for p in sorted(udir.glob(pat)):
                 if p.is_file():
-                    shutil.copy2(p, lic_dir / f"{tag}_{p.name}")
+                    sub_dst.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, sub_dst / p.name)
+        share_lic = udir / "share" / "licenses"
+        if share_lic.is_dir():
+            shutil.copytree(share_lic, sub_dst / "share_licenses", symlinks=False, dirs_exist_ok=True)
+
+    if include_linux_common_licenses:
+        common_src = Path("/usr/share/common-licenses")
+        if common_src.is_dir():
+            common_dst = lic_dir / "common-licenses"
+            for name in ("GPL-3", "LGPL-3", "LGPL-2.1", "Artistic", "Apache-2.0"):
+                p = common_src / name
+                if p.is_file():
+                    common_dst.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, common_dst / name)
+
+
+def _list_bundled_runtime_libs(out_dir: Path) -> list[str]:
+    libs: list[str] = []
+    for p in sorted(out_dir.rglob("*")):
+        if not p.is_file() and not p.is_symlink():
+            continue
+        rel = p.relative_to(out_dir).as_posix()
+        low = p.name.lower()
+        if low.endswith(".dll") or ".so" in low:
+            libs.append(rel)
+    return libs
+
+
+def _write_compliance_docs(
+    *,
+    out_dir: Path,
+    platform_key: str,
+    version: str,
+    upstream_meta: dict[str, Any],
+    msys2_packages: list[dict[str, Any]] | None = None,
+    compliance_meta_out: Path | None = None,
+) -> dict[str, Any]:
+    lic_dir = out_dir / "THIRD_PARTY_LICENSES"
+    lic_dir.mkdir(parents=True, exist_ok=True)
+
+    bundled_libs = _list_bundled_runtime_libs(out_dir)
+    (lic_dir / "BUNDLED_RUNTIME_LIBS.txt").write_text(
+        "\n".join(bundled_libs) + ("\n" if bundled_libs else ""),
+        encoding="utf-8",
+    )
+
+    oss = upstream_meta.get("oss_cad_suite", {})
+    llvm = upstream_meta.get("llvm", {})
+    lines = [
+        f"# Corresponding Source & Licensing Provenance ({platform_key} / {version})",
+        "",
+        "This archive redistributes unmodified, trimmed subsets of open-source toolchain binaries.",
+        "Complete license texts for redistributed components are located in this `THIRD_PARTY_LICENSES/` directory.",
+        "",
+        "## 1. Upstream Binary Provenance",
+        "",
+        f"- **OSS CAD Suite**: tag `{oss.get('tag', 'unknown')}`, archive `{oss.get('filename', 'unknown')}`",
+        f"  - Upstream URL: {oss.get('url', 'unknown')}",
+        f"  - SHA-256: `{oss.get('sha256', 'unknown')}`",
+        "  - Build recipes & source provenance: https://github.com/YosysHQ/oss-cad-suite-build",
+        f"- **LLVM Project**: tag `{llvm.get('tag', 'unknown')}`, archive `{llvm.get('filename', 'unknown')}`",
+        f"  - Upstream URL: {llvm.get('url', 'unknown')}",
+        f"  - SHA-256: `{llvm.get('sha256', 'unknown')}`",
+        "  - License: `Apache-2.0 WITH LLVM-exception`",
+        "",
+    ]
+
+    if msys2_packages:
+        src_bundle = f"rtljet-toolchain-windows-x64-sources-{version}.tar"
+        copyleft_cnt = sum(1 for p in msys2_packages if p.get("is_copyleft"))
+        lines.extend([
+            "## 2. Exact Corresponding Source for Bundled MSYS2 / GNU / Verilator Components (GPLv3 / LGPL)",
+            "",
+            f"- **Companion source bundle in this release (`{version}`)**: `{src_bundle}`",
+            (
+                "- **Package inventory & per-package licenses**: `THIRD_PARTY_LICENSES/MSYS2_PACKAGES.json`, "
+                "`THIRD_PARTY_LICENSES/MSYS2_PACKAGES.txt`, and `THIRD_PARTY_LICENSES/msys2/`"
+            ),
+            f"- **Matched MSYS2 binary packages**: {len(msys2_packages)} total ({copyleft_cnt} copyleft/custom)",
+            (
+                "- The companion source bundle is hosted directly alongside this binary archive in the same "
+                "GitHub Release tag (`rtljet/rtljet-toolchain`) and contains the exact upstream MSYS2 "
+                "`*.src.tar.zst` archives (sources + patches + PKGBUILD recipes) matching every installed package."
+            ),
+            "",
+        ])
+
+    lines.extend([
+        "## 3. Written Offer for Corresponding Source (GPL / LGPL)",
+        "",
+        "For any component distributed under the GNU GPL or GNU LGPL, you may obtain the complete",
+        "machine-readable Corresponding Source directly from the same release tag at `rtljet/rtljet-toolchain`",
+        "or by opening an issue on the `rtljet/rtljet-toolchain` repository referencing this release version",
+        f"(`{version}`). This offer is valid for at least three (3) years from the date of distribution.",
+        "",
+    ])
+    (lic_dir / "CORRESPONDING_SOURCE.md").write_text("\n".join(lines), encoding="utf-8")
+
+    compliance_record: dict[str, Any] = {
+        "schema_version": 1,
+        "toolchain_version": version,
+        "platform": platform_key,
+        "upstream": upstream_meta,
+        "bundled_runtime_lib_count": len(bundled_libs),
+        "bundled_runtime_libs": bundled_libs,
+        "msys2_packages": msys2_packages or [],
+    }
+    if compliance_meta_out is not None:
+        compliance_meta_out.parent.mkdir(parents=True, exist_ok=True)
+        compliance_meta_out.write_text(
+            json.dumps(compliance_record, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"[compliance] Wrote compliance metadata -> {compliance_meta_out}")
+    return compliance_record
 
 
 def _write_posix_wrapper(wrapper_path: Path, rel_target: str) -> None:
@@ -218,6 +346,7 @@ def prune_linux(
     repo_root: Path,
     upstream_meta: dict,
     version: str,
+    compliance_meta_out: Path | None = None,
 ) -> None:
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -319,7 +448,20 @@ def prune_linux(
             rel_inc = inc_dir.relative_to(llvm_root)
             shutil.copytree(inc_dir, out_dir / rel_inc, symlinks=False, dirs_exist_ok=True)
 
-    _copy_licenses(repo_root, out_dir, (oss_root, llvm_root))
+    _copy_licenses(
+        repo_root,
+        out_dir,
+        oss_root=oss_root,
+        llvm_root=llvm_root,
+        include_linux_common_licenses=True,
+    )
+    _write_compliance_docs(
+        out_dir=out_dir,
+        platform_key="linux-x64",
+        version=version,
+        upstream_meta=upstream_meta,
+        compliance_meta_out=compliance_meta_out,
+    )
     meta_out = {
         "toolchain_version": version,
         "platform": "linux-x64",
@@ -427,6 +569,7 @@ def _copy_pe_dll_closure(
     *,
     search_dirs: Iterable[Path],
     dst_dir: Path,
+    copied_sources: list[Path] | None = None,
 ) -> int:
     """Copy transitive non-system PE DLL dependencies for `seed_pe` into `dst_dir`."""
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -456,6 +599,8 @@ def _copy_pe_dll_closure(
             dst_dll = dst_dir / src_dll.name
             if not dst_dll.exists():
                 shutil.copy2(src_dll, dst_dll)
+                if copied_sources is not None:
+                    copied_sources.append(src_dll)
                 copied += 1
                 queue.append(dst_dll)
     return copied
@@ -594,14 +739,221 @@ _UCRT_LIB_SKIP_DIRS = frozenset({
 })
 
 
-def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
-    """Stage isolated UCRT64 (Verilator + GCC + Make + zlib) and minimal MSYS POSIX tools."""
+def _parse_pacman_sections(text: str) -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    cur_key: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            cur_key = None
+            continue
+        if line.startswith("%") and line.endswith("%") and len(line) > 2:
+            cur_key = line[1:-1]
+            sections.setdefault(cur_key, [])
+        elif cur_key is not None:
+            sections[cur_key].append(line)
+    return sections
+
+
+def _load_msys2_pacman_db(msys2_root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """Parse MSYS2 local pacman DB (`var/lib/pacman/local/*/desc` and `files`)."""
+    local_db = msys2_root / "var" / "lib" / "pacman" / "local"
+    if not local_db.is_dir():
+        raise FileNotFoundError(f"MSYS2 pacman local database not found at {local_db}")
+
+    packages: dict[str, dict[str, Any]] = {}
+    file_to_pkg: dict[str, str] = {}
+    for entry in sorted(local_db.iterdir()):
+        if not entry.is_dir():
+            continue
+        desc_p = entry / "desc"
+        if not desc_p.is_file():
+            continue
+        desc_sec = _parse_pacman_sections(desc_p.read_text(encoding="utf-8", errors="replace"))
+        names = desc_sec.get("NAME", [])
+        versions = desc_sec.get("VERSION", [])
+        if not names or not versions:
+            continue
+        name = names[0]
+        version = versions[0]
+        base = desc_sec.get("BASE", [name])[0]
+        licenses = desc_sec.get("LICENSE", [])
+        url = desc_sec.get("URL", [""])[0]
+        desc_txt = desc_sec.get("DESC", [""])[0]
+
+        pkg_files: list[str] = []
+        files_p = entry / "files"
+        if files_p.is_file():
+            files_sec = _parse_pacman_sections(files_p.read_text(encoding="utf-8", errors="replace"))
+            for rel in files_sec.get("FILES", []):
+                norm = rel.replace("\\", "/").lstrip("/")
+                if not norm or norm.endswith("/"):
+                    continue
+                pkg_files.append(norm)
+                file_to_pkg[norm.lower()] = name
+
+        packages[name] = {
+            "name": name,
+            "base": base,
+            "version": version,
+            "desc": desc_txt,
+            "url": url,
+            "licenses": licenses,
+            "files": pkg_files,
+        }
+    return packages, file_to_pkg
+
+
+def _is_copyleft_license(licenses: Iterable[str]) -> bool:
+    lics = [s.strip() for s in licenses if s.strip()]
+    if not lics:
+        return True
+    return any(_COPYLEFT_RE.search(lic) is not None for lic in lics)
+
+
+def _collect_windows_msys2_compliance(
+    msys2_root: Path,
+    staged_src_paths: Iterable[Path],
+    out_dir: Path,
+) -> list[dict[str, Any]]:
+    """Map every staged MSYS2 file to its pacman package, copy all licenses, and emit SBOM."""
+    packages, file_to_pkg = _load_msys2_pacman_db(msys2_root)
+    msys2_res = msys2_root.resolve()
+
+    matched_counts: dict[str, int] = {}
+    unmatched: list[str] = []
+    seen_rels: set[str] = set()
+    for src_p in staged_src_paths:
+        try:
+            rel = src_p.resolve().relative_to(msys2_res).as_posix()
+        except ValueError:
+            continue
+        rel_low = rel.lower()
+        if rel_low in seen_rels:
+            continue
+        seen_rels.add(rel_low)
+        owner = file_to_pkg.get(rel_low)
+        if owner is not None:
+            matched_counts[owner] = matched_counts.get(owner, 0) + 1
+        else:
+            unmatched.append(rel)
+
+    if not matched_counts:
+        raise RuntimeError(
+            f"Matched 0 MSYS2 pacman packages out of {len(seen_rels)} staged files under {msys2_root}"
+        )
+
+    by_base: dict[str, list[dict[str, Any]]] = {}
+    for pkg in packages.values():
+        by_base.setdefault(pkg["base"], []).append(pkg)
+
+    lic_base_dir = out_dir / "THIRD_PARTY_LICENSES" / "msys2"
+    lic_base_dir.mkdir(parents=True, exist_ok=True)
+
+    sbom: list[dict[str, Any]] = []
+    total_lic_files = 0
+
+    for pkg_name in sorted(matched_counts):
+        pkg = packages[pkg_name]
+        base = str(pkg["base"])
+        pkg_ver = str(pkg["version"])
+        repo = "mingw" if (pkg_name.startswith("mingw-w64-") or base.startswith("mingw-w64-")) else "msys"
+        src_filename = f"{base}-{pkg_ver}.src.tar.zst"
+        src_url = (
+            f"{_MSYS2_SRC_SCHEME}://{_MSYS2_SRC_HOST}/{repo}/sources/"
+            f"{urllib.parse.quote(src_filename, safe='-._~+')}"
+        )
+
+        # Collect license files from this package AND sibling installed packages sharing the same pkgbase
+        lic_candidates: list[str] = []
+        seen_lic_rels: set[str] = set()
+        for sib in by_base.get(base, [pkg]):
+            for frel in sib["files"]:
+                low = frel.lower()
+                if ("/share/licenses/" in low or low.startswith("share/licenses/")) and low not in seen_lic_rels:
+                    seen_lic_rels.add(low)
+                    lic_candidates.append(frel)
+
+        copied_lics: list[str] = []
+        pkg_lic_dst = lic_base_dir / pkg_name
+        for frel in sorted(lic_candidates):
+            src_lic = msys2_root / frel
+            if not src_lic.is_file():
+                continue
+            low = frel.lower()
+            idx = low.find("share/licenses/")
+            sub_rel = frel[idx + len("share/licenses/") :] if idx >= 0 else src_lic.name
+            dst_lic = pkg_lic_dst / sub_rel
+            dst_lic.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_lic, dst_lic)
+            copied_lics.append(dst_lic.relative_to(out_dir).as_posix())
+            total_lic_files += 1
+
+        sbom.append({
+            "name": pkg_name,
+            "base": base,
+            "version": pkg_ver,
+            "desc": pkg["desc"],
+            "url": pkg["url"],
+            "licenses": pkg["licenses"],
+            "is_copyleft": _is_copyleft_license(pkg["licenses"]),
+            "repo": repo,
+            "source_filename": src_filename,
+            "source_url": src_url,
+            "staged_file_count": matched_counts[pkg_name],
+            "license_files": copied_lics,
+        })
+
+    lic_dir = out_dir / "THIRD_PARTY_LICENSES"
+    (lic_dir / "MSYS2_PACKAGES.json").write_text(
+        json.dumps(sbom, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    txt_lines = [
+        "# Bundled MSYS2 Packages (Exact Installed Versions & Licenses)",
+        "#",
+        f"# Matched {len(sbom)} packages from {len(seen_rels)} staged files ({len(unmatched)} unmatched).",
+        "#",
+        "PACKAGE\tVERSION\tBASE\tREPO\tCOPYLEFT\tLICENSES\tSOURCE_ARCHIVE",
+    ]
+    for item in sbom:
+        lic_str = ", ".join(item["licenses"]) if item["licenses"] else "UNKNOWN"
+        txt_lines.append(
+            f"{item['name']}\t{item['version']}\t{item['base']}\t{item['repo']}\t"
+            f"{'yes' if item['is_copyleft'] else 'no'}\t{lic_str}\t{item['source_filename']}"
+        )
+    (lic_dir / "MSYS2_PACKAGES.txt").write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
+
+    copyleft_bases = sorted({(p["repo"], p["base"], p["version"]) for p in sbom if p["is_copyleft"]})
+    all_bases = sorted({(p["repo"], p["base"], p["version"]) for p in sbom})
+    print(
+        f"[compliance-msys2] Matched {len(sbom)} packages ({len(all_bases)} unique source bases, "
+        f"{len(copyleft_bases)} copyleft), copied {total_lic_files} license files "
+        f"({len(unmatched)} unmatched staged files)"
+    )
+    if unmatched:
+        print(f"[compliance-msys2] Sample unmatched staged files: {unmatched[:10]}")
+    return sbom
+
+
+def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> list[Path]:
+    """Stage isolated UCRT64 (Verilator + GCC + Make + zlib/lz4/zstd) and minimal MSYS POSIX tools.
+
+    Returns the list of source file paths under `msys2_root` that were staged into `out_dir`.
+    """
     ucrt_src = msys2_root / "ucrt64"
     msys_usr_bin = msys2_root / "usr" / "bin"
     if not (ucrt_src / "bin").is_dir():
         raise FileNotFoundError(f"MSYS2 UCRT64 bin directory not found under {msys2_root}")
     if not msys_usr_bin.is_dir():
         raise FileNotFoundError(f"MSYS2 usr/bin directory not found under {msys2_root}")
+
+    staged_src_files: list[Path] = []
+
+    def _record_tree(src_tree: Path) -> None:
+        if src_tree.is_dir():
+            staged_src_files.extend(p for p in src_tree.rglob("*") if p.is_file())
 
     ucrt_dst = out_dir / "opt" / "ucrt64"
     ucrt_bin_dst = ucrt_dst / "bin"
@@ -617,6 +969,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
             raise FileNotFoundError(f"Expected MSYS2 UCRT64 binary not found: {src}")
         dst = ucrt_bin_dst / name
         shutil.copy2(src, dst)
+        staged_src_files.append(src)
         ucrt_seeds.append(dst)
 
     # Provide `make.exe` as a direct copy of native Win32 `mingw32-make.exe`
@@ -633,8 +986,10 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
                 continue
             if item.is_dir():
                 shutil.copytree(item, inc_dst / item.name, symlinks=False, dirs_exist_ok=True)
+                _record_tree(item)
             elif item.is_file():
                 shutil.copy2(item, inc_dst / item.name)
+                staged_src_files.append(item)
 
     # 3. Copy UCRT64 libraries + GCC internal compiler binaries (cc1, cc1plus, collect2, lto1)
     lib_src = ucrt_src / "lib"
@@ -649,6 +1004,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
                     continue
                 if low in ("gcc", "bfd-plugins"):
                     shutil.copytree(item, lib_dst / item.name, symlinks=False, dirs_exist_ok=True)
+                    _record_tree(item)
             elif item.is_file():
                 if low.endswith(".dll.a"):
                     stem = low[: -len(".dll.a")]
@@ -657,11 +1013,13 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
                         continue
                 if low.endswith((".a", ".o", ".def")):
                     shutil.copy2(item, lib_dst / item.name)
+                    staged_src_files.append(item)
 
     # Copy target triple sysroot dir if present
     triple_src = ucrt_src / "x86_64-w64-mingw32"
     if triple_src.is_dir():
         shutil.copytree(triple_src, ucrt_dst / "x86_64-w64-mingw32", symlinks=False, dirs_exist_ok=True)
+        _record_tree(triple_src)
         triple_lib = ucrt_dst / "x86_64-w64-mingw32" / "lib"
         if triple_lib.is_dir():
             for dll_a in list(triple_lib.glob("*.dll.a")):
@@ -690,15 +1048,18 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
         for cand in sorted(ucrt_src.rglob("libatomic.a")):
             if cand.is_file():
                 shutil.copy2(cand, lib_dst / "libatomic.a")
+                staged_src_files.append(cand)
                 print(f"[prune-windows] Found libatomic.a at {cand.relative_to(ucrt_src)}")
                 break
         else:
             for cand in sorted(ucrt_src.rglob("libatomic.dll.a")):
                 if cand.is_file():
                     shutil.copy2(cand, lib_dst / "libatomic.dll.a")
+                    staged_src_files.append(cand)
                     print(f"[prune-windows] Found libatomic.dll.a at {cand.relative_to(ucrt_src)}")
                     for dll in sorted((ucrt_src / "bin").glob("libatomic*.dll")):
                         shutil.copy2(dll, ucrt_bin_dst / dll.name)
+                        staged_src_files.append(dll)
                     break
 
     has_libatomic = _has_staged_libatomic()
@@ -714,6 +1075,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
         ucrt_seeds,
         search_dirs=(ucrt_src / "bin",),
         dst_dir=ucrt_bin_dst,
+        copied_sources=staged_src_files,
     )
 
     # 4. Copy Verilator share/ data & verilator_includer helper, then patch verilated.mk
@@ -722,6 +1084,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
         raise FileNotFoundError(f"Expected Verilator share dir not found: {vshare_src}")
     vshare_dst = ucrt_dst / "share" / "verilator"
     shutil.copytree(vshare_src, vshare_dst, symlinks=False, dirs_exist_ok=True)
+    _record_tree(vshare_src)
 
     includer_dst = vshare_dst / "bin" / "verilator_includer"
     if not includer_dst.is_file():
@@ -729,6 +1092,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
             if cand.is_file():
                 includer_dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(cand, includer_dst)
+                staged_src_files.append(cand)
                 break
     _patch_windows_verilated_mk(vshare_dst / "include" / "verilated.mk", has_libatomic=has_libatomic)
 
@@ -748,23 +1112,27 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
             raise FileNotFoundError(f"Expected MSYS2 POSIX utility not found: {src}")
         dst = posix_bin / name
         shutil.copy2(src, dst)
+        staged_src_files.append(src)
         posix_seeds.append(dst)
     for name in _WINDOWS_POSIX_OPTIONAL:
         src = msys_usr_bin / name
         if src.is_file():
             dst = posix_bin / name
             shutil.copy2(src, dst)
+            staged_src_files.append(src)
             posix_seeds.append(dst)
 
     n_posix_dlls = _copy_pe_dll_closure(
         posix_seeds,
         search_dirs=(msys_usr_bin,),
         dst_dir=posix_bin,
+        copied_sources=staged_src_files,
     )
     print(
         f"[prune-windows] UCRT64: {len(ucrt_seeds)} exes, {n_ucrt_dlls} DLLs; "
         f"POSIX: {len(posix_seeds)} utils, {n_posix_dlls} DLLs"
     )
+    return staged_src_files
 
 
 def prune_windows(
@@ -776,6 +1144,7 @@ def prune_windows(
     upstream_meta: dict,
     version: str,
     msys2_root: Path | None = None,
+    compliance_meta_out: Path | None = None,
 ) -> None:
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -831,9 +1200,10 @@ def prune_windows(
     )
     print(f"[prune-windows] LLVM: {len(llvm_seeds)} exes, {n_llvm_dlls} DLLs")
 
-    # 3. Stage MSYS2 UCRT64 (Verilator + GCC + Make + zlib) + minimal POSIX helpers + compile native bin/*.exe shims
+    # 3. Stage MSYS2 UCRT64 (Verilator + GCC + Make + zlib/lz4/zstd) + minimal POSIX helpers + compile native bin/*.exe shims
+    msys2_packages: list[dict[str, Any]] = []
     if full_mode and msys2_root is not None:
-        _stage_windows_msys2(msys2_root, out_dir)
+        staged_msys2_files = _stage_windows_msys2(msys2_root, out_dir)
         ucrt_bin_live = msys2_root / "ucrt64" / "bin"
         gcc_live = ucrt_bin_live / "gcc.exe"
         shim_c = repo_root / "scripts" / "win_shim.c"
@@ -880,13 +1250,23 @@ def prune_windows(
                 make_rel=make_rel,
             )
         print(f"[prune-windows] Compiled {len(shim_specs)} native Win32 shims into bin/")
+        msys2_packages = _collect_windows_msys2_compliance(msys2_root, staged_msys2_files, out_dir)
 
-    lic_sources: list[Path] = [oss_root, llvm_root]
-    if msys2_root is not None:
-        vlic = msys2_root / "ucrt64" / "share" / "licenses" / "verilator"
-        if vlic.is_dir():
-            lic_sources.append(vlic)
-    _copy_licenses(repo_root, out_dir, lic_sources)
+    _copy_licenses(
+        repo_root,
+        out_dir,
+        oss_root=oss_root,
+        llvm_root=llvm_root,
+        include_linux_common_licenses=False,
+    )
+    _write_compliance_docs(
+        out_dir=out_dir,
+        platform_key="windows-x64",
+        version=version,
+        upstream_meta=upstream_meta,
+        msys2_packages=msys2_packages,
+        compliance_meta_out=compliance_meta_out,
+    )
     meta_out = {
         "toolchain_version": version,
         "platform": "windows-x64",
@@ -908,9 +1288,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--upstream-meta", required=True, type=Path)
     ap.add_argument("--version", required=True)
     ap.add_argument("--msys2-root", type=Path, default=None)
+    ap.add_argument("--compliance-meta-out", type=Path, default=None)
     args = ap.parse_args(argv)
 
     meta = json.loads(args.upstream_meta.read_text(encoding="utf-8"))
+    comp_out = args.compliance_meta_out.resolve() if args.compliance_meta_out else None
     if args.platform == "linux-x64":
         prune_linux(
             oss_root=args.oss_root.resolve(),
@@ -919,6 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_root=args.repo_root.resolve(),
             upstream_meta=meta,
             version=args.version,
+            compliance_meta_out=comp_out,
         )
     else:
         prune_windows(
@@ -929,6 +1312,7 @@ def main(argv: list[str] | None = None) -> int:
             upstream_meta=meta,
             version=args.version,
             msys2_root=args.msys2_root.resolve() if args.msys2_root else None,
+            compliance_meta_out=comp_out,
         )
     return 0
 

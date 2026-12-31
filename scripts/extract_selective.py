@@ -45,8 +45,8 @@ def _should_keep(parts: tuple[str, ...], *, preset: str) -> bool:
     if not sub:
         return False
 
-    # Always keep top-level license / notice files
-    if len(sub) == 1 and sub[0].upper().startswith(("LICENSE", "COPYING", "NOTICE")):
+    # Always keep top-level license / notice / version files
+    if len(sub) == 1 and sub[0].upper().startswith(("LICENSE", "COPYING", "NOTICE", "VERSION")):
         return True
 
     head = sub[0]
@@ -54,7 +54,9 @@ def _should_keep(parts: tuple[str, ...], *, preset: str) -> bool:
         if head in ("bin", "libexec") and len(sub) >= 2:
             return sub[1].startswith(("yosys", "verilator", "ld-linux"))
         if head == "share" and len(sub) >= 2:
-            return sub[1] in ("yosys", "verilator")
+            if sub[1] in ("yosys", "verilator", "licenses"):
+                return True
+            return bool(sub[1] == "doc" and sub[-1].upper().startswith(("LICENSE", "COPYING", "NOTICE")))
         if head == "lib" and len(sub) >= 2:
             if sub[1].startswith(("yosys", "verilator")):
                 return not sub[-1].endswith(".a")
@@ -79,7 +81,10 @@ def _should_keep(parts: tuple[str, ...], *, preset: str) -> bool:
             low = sub[1].lower()
             return low in ("yosys.exe", "yosys-abc.exe") or low.endswith(".dll")
         if head == "share" and len(sub) >= 2:
-            return sub[1].lower() == "yosys"
+            low_sub = sub[1].lower()
+            if low_sub in ("yosys", "licenses"):
+                return True
+            return bool(low_sub == "doc" and sub[-1].upper().startswith(("LICENSE", "COPYING", "NOTICE")))
         return False
 
     if preset == "llvm-windows":

@@ -30,4 +30,14 @@
   - **zlib / lz4 / zstd** (`libz.a`, `liblz4.a`, `libzstd.a` and headers for FST waveform tracing): Zlib / BSD-2-Clause / BSD-3-Clause Licenses
   - **MSYS2 minimal shell utilities** (`sh.exe`, `cat.exe`, `xargs.exe`, `rm.exe`, `mkdir.exe`, `uname.exe`, `msys-2.0.dll`): GPL-3.0 / LGPL-3.0 / Cygwin License — https://github.com/msys2/MSYS2-packages
 
-Each release archive includes a `THIRD_PARTY_LICENSES/` directory containing this notice and any upstream license files extracted from the source distributions.
+## 4. Bundled License Texts & Corresponding Source Archives
+
+Each binary release archive embeds a `THIRD_PARTY_LICENSES/` directory containing:
+
+- `LICENSE` and `THIRD_PARTY_NOTICE.md` (this file)
+- `CORRESPONDING_SOURCE.md` (exact upstream tags, SHA-256 provenance, companion source bundle pointer, and GPL/LGPL written offer)
+- `BUNDLED_RUNTIME_LIBS.txt` (complete inventory of every `.so` / `.dll` shipped inside the archive)
+- `oss-cad-suite/` and `llvm/` upstream license texts (plus `common-licenses/` on Linux)
+- `MSYS2_PACKAGES.json`, `MSYS2_PACKAGES.txt`, and `msys2/<package>/` license texts harvested directly from the installed MSYS2 pacman database *(Windows archive)*
+
+To satisfy GPLv3 / LGPL Corresponding Source obligations for redistributed MSYS2 / GNU / Verilator binaries, every GitHub Release of `rtljet/rtljet-toolchain` publishes a companion **`rtljet-toolchain-windows-x64-sources-<VERSION>.tar`** bundle and **`SOURCES_MANIFEST.json`** alongside the binary archives. This bundle contains the exact upstream MSYS2 `*.src.tar.zst` archives (sources, patches, and `PKGBUILD` build scripts) corresponding to every installed MSYS2 package included in the Windows archive.

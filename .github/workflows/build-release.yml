@@ -82,6 +82,7 @@ jobs:
           path: |
             dist/rtljet-toolchain-linux-x64-*.tar.xz
             dist/linux-x64.meta.json
+            dist/linux-x64.compliance.json
           retention-days: 14
 
   build-windows:
@@ -129,6 +130,7 @@ jobs:
           path: |
             dist/rtljet-toolchain-windows-x64-*.zip
             dist/windows-x64.meta.json
+            dist/windows-x64.compliance.json
           retention-days: 14
 
   release:
@@ -143,6 +145,18 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Fetch & bundle exact MSYS2 corresponding sources (GPLv3/LGPL compliance)
+        run: |
+          VER="${{ needs.resolve-version.outputs.version }}"
+          python3 scripts/fetch_sources.py \
+            --compliance-json dist/windows-x64.compliance.json \
+            --version "${VER}" \
+            --repo "${{ github.repository }}" \
+            --repo-root . \
+            --out-tar "dist/rtljet-toolchain-windows-x64-sources-${VER}.tar" \
+            --manifest-out dist/SOURCES_MANIFEST.json
+          ls -lh "dist/rtljet-toolchain-windows-x64-sources-${VER}.tar" dist/SOURCES_MANIFEST.json
 
       - name: Generate registry.json, SHA256SUMS.txt & RELEASE_NOTES.md
         run: |
@@ -163,6 +177,8 @@ jobs:
             release_meta/registry.json
             release_meta/SHA256SUMS.txt
             release_meta/RELEASE_NOTES.md
+            dist/SOURCES_MANIFEST.json
+            dist/*.compliance.json
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -178,6 +194,8 @@ jobs:
           gh release create "${VER}" \
             dist/rtljet-toolchain-linux-x64-*.tar.xz \
             dist/rtljet-toolchain-windows-x64-*.zip \
+            dist/rtljet-toolchain-windows-x64-sources-*.tar \
+            dist/SOURCES_MANIFEST.json \
             dist/registry.json \
             dist/SHA256SUMS.txt \
             --title "RTLJet Toolchain ${VER}" \

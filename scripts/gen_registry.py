@@ -38,6 +38,14 @@ def _detect_platform(filename: str) -> str:
     raise ValueError(f"Cannot infer platform key from archive filename: {filename!r}")
 
 
+def _is_source_archive(name: str) -> bool:
+    return "-sources-" in name and (name.endswith((".tar", ".tar.xz", ".tar.zst", ".tar.gz", ".tgz", ".zip")))
+
+
+def _is_binary_archive(name: str) -> bool:
+    return not _is_source_archive(name) and name.endswith((".tar.xz", ".tgz", ".zip"))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", required=True, help="Release version tag, e.g. 2026-12-30")
@@ -46,12 +54,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", required=True, type=Path, help="Directory to write registry.json, SHA256SUMS.txt, RELEASE_NOTES.md")
     args = ap.parse_args(argv)
 
-    archives = sorted(
-        p for p in args.dist_dir.iterdir()
-        if p.is_file() and (p.name.endswith(".tar.xz") or p.name.endswith(".tgz") or p.name.endswith(".zip"))
-    )
+    archives = sorted(p for p in args.dist_dir.iterdir() if p.is_file() and _is_binary_archive(p.name))
     if not archives:
         raise RuntimeError(f"No toolchain archives found in {args.dist_dir}")
+
+    source_archives = sorted(p for p in args.dist_dir.iterdir() if p.is_file() and _is_source_archive(p.name))
 
     base_url = f"{_GH_SCHEME}://{_GH_HOST}/{args.repo}/releases/download/{args.version}"
     platforms: dict[str, dict[str, Any]] = {}
@@ -69,6 +76,25 @@ def main(argv: list[str] | None = None) -> int:
         }
         sha_lines.append(f"{digest}  {arc.name}")
         rows.append(f"| `{plat}` | `{arc.name}` | {size_mb:.1f} MiB | `{digest}` |")
+
+    source_rows: list[str] = []
+    src_manifest_path = args.dist_dir / "SOURCES_MANIFEST.json"
+    src_manifest: dict[str, Any] | None = None
+    if src_manifest_path.is_file():
+        src_manifest = json.loads(src_manifest_path.read_text(encoding="utf-8"))
+
+    for sarc in source_archives:
+        digest = _sha256_file(sarc)
+        size_mb = sarc.stat().st_size / (1024 * 1024)
+        sha_lines.append(f"{digest}  {sarc.name}")
+        pkg_note = ""
+        if src_manifest and src_manifest.get("bundle_filename") == sarc.name:
+            pkg_note = f" ({src_manifest.get('package_count', '?')} upstream source packages)"
+        source_rows.append(f"| `{sarc.name}`{pkg_note} | {size_mb:.1f} MiB | `{digest}` |")
+
+    if src_manifest_path.is_file():
+        m_digest = _sha256_file(src_manifest_path)
+        sha_lines.append(f"{m_digest}  {src_manifest_path.name}")
 
     registry = {
         "schema_version": 1,
@@ -112,6 +138,28 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if upstream_notes:
         notes_lines.extend(["## Upstream Sources", "", *upstream_notes, ""])
+    if source_rows:
+        notes_lines.extend([
+            "## Corresponding Source Archives & Licensing (GPLv3 / LGPL)",
+            "",
+            (
+                "Complete license texts, package SBOMs (`MSYS2_PACKAGES.json`), and `CORRESPONDING_SOURCE.md` "
+                "are embedded inside each binary archive under `THIRD_PARTY_LICENSES/`. Exact upstream MSYS2 "
+                "Corresponding Source archives (`*.src.tar.zst`, including PKGBUILD recipes and patches) are "
+                "hosted directly alongside this release:"
+            ),
+            "",
+            "| Source Bundle | Size | SHA-256 |",
+            "| :--- | ---: | :--- |",
+            *source_rows,
+            "",
+        ])
+        if src_manifest_path.is_file():
+            notes_lines.append(
+                f"Full per-package source checksums and license metadata are recorded in "
+                f"[`SOURCES_MANIFEST.json`]({base_url}/SOURCES_MANIFEST.json)."
+            )
+            notes_lines.append("")
     notes_lines.extend([
         "## Install",
         "",

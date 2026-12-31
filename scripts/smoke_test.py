@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -207,6 +208,32 @@ def _check_linux_glibc_ceiling(tc_root: Path, max_glibc: tuple[int, int] | None)
         )
 
 
+def _verify_compliance_files(tc_root: Path, *, platform: str, expect_verilator: bool) -> None:
+    lic_dir = tc_root / "THIRD_PARTY_LICENSES"
+    if not lic_dir.is_dir():
+        raise RuntimeError(f"Missing THIRD_PARTY_LICENSES/ directory under {tc_root}")
+    for req_name in ("LICENSE", "THIRD_PARTY_NOTICE.md", "CORRESPONDING_SOURCE.md", "BUNDLED_RUNTIME_LIBS.txt"):
+        p = lic_dir / req_name
+        if not p.is_file() or p.stat().st_size == 0:
+            raise RuntimeError(f"Missing or empty compliance file: {p}")
+
+    if platform == "windows-x64" and expect_verilator:
+        sbom_json = lic_dir / "MSYS2_PACKAGES.json"
+        sbom_txt = lic_dir / "MSYS2_PACKAGES.txt"
+        msys2_lic_dir = lic_dir / "msys2"
+        if not sbom_json.is_file() or not sbom_txt.is_file():
+            raise RuntimeError(f"Missing MSYS2 package SBOM files in {lic_dir}")
+        pkgs = json.loads(sbom_json.read_text(encoding="utf-8"))
+        if not isinstance(pkgs, list) or not pkgs:
+            raise RuntimeError(f"MSYS2_PACKAGES.json must be a non-empty list: {sbom_json}")
+        lic_files = [p for p in msys2_lic_dir.rglob("*") if p.is_file()] if msys2_lic_dir.is_dir() else []
+        if not lic_files:
+            raise RuntimeError(f"Expected harvested MSYS2 license files under {msys2_lic_dir}")
+        print(f"[smoke] Compliance OK: {len(pkgs)} MSYS2 packages tracked, {len(lic_files)} license files bundled")
+    else:
+        print(f"[smoke] Compliance OK: THIRD_PARTY_LICENSES verified for {platform}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--tc-root", required=True, type=Path)
@@ -221,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"Missing bin/ directory under {tc_root}")
 
     _verify_symlinks_contained(tc_root)
+    _verify_compliance_files(tc_root, platform=args.platform, expect_verilator=args.expect_verilator)
 
     ext = ".exe" if args.platform == "windows-x64" else ""
     env = _clean_env(bin_dir)

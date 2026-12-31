@@ -16,6 +16,7 @@ STAGE_PARENT="${WORK_DIR}/stage"
 PKG_NAME="rtljet-toolchain-linux-x64-${TOOLCHAIN_VERSION}"
 STAGE_DIR="${STAGE_PARENT}/${PKG_NAME}"
 META_JSON="${WORK_DIR}/linux-x64.meta.json"
+COMPLIANCE_JSON="${WORK_DIR}/linux-x64.compliance.json"
 OUT_ARCHIVE="${DIST_DIR}/${PKG_NAME}.tar.xz"
 
 mkdir -p "${DL_DIR}" "${EXT_DIR}" "${STAGE_PARENT}" "${DIST_DIR}"
@@ -82,6 +83,7 @@ python3 "${REPO_ROOT}/scripts/prune_tools.py" \
   --out-dir "${STAGE_DIR}" \
   --repo-root "${REPO_ROOT}" \
   --upstream-meta "${META_JSON}" \
+  --compliance-meta-out "${COMPLIANCE_JSON}" \
   --version "${TOOLCHAIN_VERSION}"
 
 if [ "${CLEANUP_DOWNLOADS}" = "1" ] || [ "${CLEANUP_DOWNLOADS}" = "true" ]; then
@@ -98,6 +100,7 @@ echo "[build-linux] Packing ${OUT_ARCHIVE} ..."
 rm -f "${OUT_ARCHIVE}"
 XZ_OPT="-T0 -6" tar -C "${STAGE_PARENT}" -cJf "${OUT_ARCHIVE}" "${PKG_NAME}"
 cp "${META_JSON}" "${DIST_DIR}/linux-x64.meta.json"
+cp "${COMPLIANCE_JSON}" "${DIST_DIR}/linux-x64.compliance.json"
 
 # Clean-room archive roundtrip verification
 VERIFY_DIR="$(mktemp -d "${WORK_DIR}/verify.XXXXXX")"
