@@ -211,7 +211,6 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--tc-root", required=True, type=Path)
     ap.add_argument("--platform", required=True, choices=("linux-x64", "windows-x64"))
-    ap.add_argument("--expect-clang", action="store_true")
     ap.add_argument("--expect-verilator", action="store_true")
     ap.add_argument("--max-glibc", default=None, help="Optional max GLIBC version on Linux, e.g. 2.35")
     args = ap.parse_args(argv)
@@ -332,30 +331,29 @@ def main(argv: list[str] | None = None) -> int:
                 max_glibc = (int(parts[0]), int(parts[1]))
             _check_linux_glibc_ceiling(tc_root, max_glibc)
         else:
-            if args.expect_clang:
-                _run([clang, "--version"], env=env, cwd=td_p, label="clang.exe --version")
-                c_in = td_p / "ref_smoke.c"
-                c_ll = td_p / "ref_smoke.ll"
-                c_in.write_text(_SAMPLE_FREESTANDING_C, encoding="utf-8")
-                _run(
-                    [
-                        clang,
-                        "-O2",
-                        "-S",
-                        "-emit-llvm",
-                        "--target=nvptx64-nvidia-cuda",
-                        "-ffreestanding",
-                        "-fno-builtin",
-                        str(c_in),
-                        "-o",
-                        str(c_ll),
-                    ],
-                    env=env,
-                    cwd=td_p,
-                    label="clang.exe freestanding nvptx64 IR",
-                )
-                if "smoke_ref_step" not in c_ll.read_text(encoding="utf-8"):
-                    raise RuntimeError("clang.exe NVPTX64 IR output missing 'smoke_ref_step'")
+            _run([clang, "--version"], env=env, cwd=td_p, label="clang.exe --version")
+            c_in = td_p / "ref_smoke.c"
+            c_ll = td_p / "ref_smoke.ll"
+            c_in.write_text(_SAMPLE_FREESTANDING_C, encoding="utf-8")
+            _run(
+                [
+                    clang,
+                    "-O2",
+                    "-S",
+                    "-emit-llvm",
+                    "--target=nvptx64-nvidia-cuda",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    str(c_in),
+                    "-o",
+                    str(c_ll),
+                ],
+                env=env,
+                cwd=td_p,
+                label="clang.exe freestanding nvptx64 IR",
+            )
+            if "smoke_ref_step" not in c_ll.read_text(encoding="utf-8"):
+                raise RuntimeError("clang.exe NVPTX64 IR output missing 'smoke_ref_step'")
 
             if args.expect_verilator:
                 verilator = str(bin_dir / "verilator.exe")

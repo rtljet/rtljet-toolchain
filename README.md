@@ -35,7 +35,6 @@ rtljet toolchain install \
    - `version`: Release tag (leave blank to default to UTC date `YYYY-MM-DD`).
    - `oss_cad_tag`: Upstream `YosysHQ/oss-cad-suite-build` tag (e.g. `latest` or `2026-12-25`).
    - `llvm_version`: Upstream `llvm/llvm-project` version (default `21.1.8`).
-   - `include_windows_clang`: Whether to include `clang.exe` in the Windows zip (default `true`, for `RefModel.from_c` / `ActorModel.from_c`).
    - `publish_release`: Set `false` for a dry-run artifact build, or `true` to create the GitHub Release with `registry.json` and `SHA256SUMS.txt`.
 4. After publication, update `DEFAULT_TOOLCHAIN_VERSION` and pinned SHA-256 values in `rtljet`'s `src/rtljet/toolchain.py`.
 

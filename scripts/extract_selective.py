@@ -40,7 +40,7 @@ def _sub_parts(parts: tuple[str, ...]) -> tuple[str, ...]:
     return parts[1:]
 
 
-def _should_keep(parts: tuple[str, ...], *, preset: str, include_clang: bool) -> bool:
+def _should_keep(parts: tuple[str, ...], *, preset: str) -> bool:
     sub = _sub_parts(parts)
     if not sub:
         return False
@@ -85,13 +85,14 @@ def _should_keep(parts: tuple[str, ...], *, preset: str, include_clang: bool) ->
     if preset == "llvm-windows":
         if head in ("bin", "lib") and len(sub) == 2:
             low = sub[1].lower()
-            if low in ("opt.exe", "llc.exe", "llvm-link.exe", "llvm-nm.exe") or low.endswith(".dll"):
-                return True
-            if include_clang and (low == "clang.exe" or _CLANG_WIN_VER_RE.fullmatch(low)):
+            if (
+                low in ("opt.exe", "llc.exe", "llvm-link.exe", "llvm-nm.exe", "clang.exe")
+                or _CLANG_WIN_VER_RE.fullmatch(low)
+                or low.endswith(".dll")
+            ):
                 return True
         return bool(
-            include_clang
-            and head == "lib"
+            head == "lib"
             and len(sub) >= 4
             and sub[1].lower() == "clang"
             and sub[3].lower() == "include"
@@ -123,7 +124,6 @@ def extract_selective(
     dest: Path,
     *,
     preset: str,
-    include_clang: bool = False,
 ) -> tuple[int, int]:
     dest = dest.resolve()
     dest.mkdir(parents=True, exist_ok=True)
@@ -137,7 +137,7 @@ def extract_selective(
             parts = _normalize_member_parts(member.name)
             if parts is None:
                 continue
-            if not _should_keep(parts, preset=preset, include_clang=include_clang):
+            if not _should_keep(parts, preset=preset):
                 continue
 
             out_path = dest.joinpath(*parts)
@@ -210,14 +210,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--archive", required=True, type=Path)
     ap.add_argument("--dest", required=True, type=Path)
     ap.add_argument("--preset", required=True, choices=("oss-linux", "llvm-linux", "oss-windows", "llvm-windows"))
-    ap.add_argument("--include-clang", action="store_true")
     args = ap.parse_args(argv)
 
     extract_selective(
         args.archive.resolve(),
         args.dest.resolve(),
         preset=args.preset,
-        include_clang=args.include_clang,
     )
     return 0
 

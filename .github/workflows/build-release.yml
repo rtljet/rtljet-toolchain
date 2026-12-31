@@ -18,11 +18,6 @@ on:
         required: false
         default: "21.1.8"
         type: string
-      include_windows_clang:
-        description: "Include clang.exe in Windows x64 zip (enabled by default for RefModel.from_c / ActorModel.from_c)"
-        required: false
-        default: true
-        type: boolean
       publish_release:
         description: "Publish GitHub Release (false = dry-run Actions artifacts only)"
         required: false
@@ -120,7 +115,6 @@ jobs:
           TOOLCHAIN_VERSION: ${{ needs.resolve-version.outputs.version }}
           OSS_CAD_TAG: ${{ inputs.oss_cad_tag }}
           LLVM_VERSION: ${{ inputs.llvm_version }}
-          INCLUDE_WINDOWS_CLANG: ${{ inputs.include_windows_clang }}
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
           CLEANUP_DOWNLOADS: "1"
         run: |

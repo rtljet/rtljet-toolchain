@@ -730,7 +730,6 @@ def prune_windows(
     repo_root: Path,
     upstream_meta: dict,
     version: str,
-    include_clang: bool = True,
     msys2_root: Path | None = None,
 ) -> None:
     if out_dir.exists():
@@ -766,9 +765,7 @@ def prune_windows(
     llvm_base = (out_dir / "opt" / "llvm") if full_mode else out_dir
     llvm_bin_dir = llvm_base / "bin"
     llvm_bin_dir.mkdir(parents=True, exist_ok=True)
-    llvm_exes = ["opt.exe", "llc.exe", "llvm-link.exe", "llvm-nm.exe"]
-    if include_clang:
-        llvm_exes.append("clang.exe")
+    llvm_exes = ("opt.exe", "llc.exe", "llvm-link.exe", "clang.exe", "llvm-nm.exe")
     llvm_seeds: list[Path] = []
     for exe in llvm_exes:
         src = _find_windows_binary((llvm_root,), exe)
@@ -776,12 +773,11 @@ def prune_windows(
         shutil.copy2(src, dst)
         llvm_seeds.append(dst)
 
-    if include_clang:
-        clang_lib_dir = llvm_root / "lib" / "clang"
-        if clang_lib_dir.is_dir():
-            for inc_dir in clang_lib_dir.glob("*/include"):
-                rel_inc = inc_dir.relative_to(llvm_root)
-                shutil.copytree(inc_dir, llvm_base / rel_inc, symlinks=False, dirs_exist_ok=True)
+    clang_lib_dir = llvm_root / "lib" / "clang"
+    if clang_lib_dir.is_dir():
+        for inc_dir in clang_lib_dir.glob("*/include"):
+            rel_inc = inc_dir.relative_to(llvm_root)
+            shutil.copytree(inc_dir, llvm_base / rel_inc, symlinks=False, dirs_exist_ok=True)
 
     n_llvm_dlls = _copy_pe_dll_closure(
         llvm_seeds,
@@ -824,9 +820,8 @@ def prune_windows(
             ("make.exe", r"\opt\ucrt64\bin\make.exe", r"\opt\ucrt64\bin;\opt\posix\bin", None, None),
             ("ar.exe", r"\opt\ucrt64\bin\ar.exe", r"\opt\ucrt64\bin", None, None),
             ("nm.exe", r"\opt\ucrt64\bin\nm.exe", r"\opt\ucrt64\bin", None, None),
+            ("clang.exe", r"\opt\llvm\bin\clang.exe", r"\opt\llvm\bin", None, None),
         ]
-        if include_clang:
-            shim_specs.append(("clang.exe", r"\opt\llvm\bin\clang.exe", r"\opt\llvm\bin", None, None))
 
         for bin_name, target_rel, prepend_rel, vroot_rel, make_rel in shim_specs:
             _compile_win_shim(
@@ -850,7 +845,6 @@ def prune_windows(
     meta_out = {
         "toolchain_version": version,
         "platform": "windows-x64",
-        "include_clang": include_clang,
         "include_verilator_b2": full_mode,
         "upstream": upstream_meta,
     }
@@ -868,7 +862,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo-root", required=True, type=Path)
     ap.add_argument("--upstream-meta", required=True, type=Path)
     ap.add_argument("--version", required=True)
-    ap.add_argument("--include-clang", action="store_true")
     ap.add_argument("--msys2-root", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -890,7 +883,6 @@ def main(argv: list[str] | None = None) -> int:
             repo_root=args.repo_root.resolve(),
             upstream_meta=meta,
             version=args.version,
-            include_clang=args.include_clang,
             msys2_root=args.msys2_root.resolve() if args.msys2_root else None,
         )
     return 0
