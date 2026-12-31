@@ -776,10 +776,10 @@ def _load_msys2_pacman_db(msys2_root: Path) -> tuple[dict[str, dict[str, Any]], 
             continue
         name = names[0]
         version = versions[0]
-        base = desc_sec.get("BASE", [name])[0]
+        base = (desc_sec.get("BASE") or [name])[0]
         licenses = desc_sec.get("LICENSE", [])
-        url = desc_sec.get("URL", [""])[0]
-        desc_txt = desc_sec.get("DESC", [""])[0]
+        url = (desc_sec.get("URL") or [""])[0]
+        desc_txt = (desc_sec.get("DESC") or [""])[0]
 
         pkg_files: list[str] = []
         files_p = entry / "files"
