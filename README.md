@@ -9,7 +9,7 @@ This repository contains **only** reproducible packaging scripts, clean-room smo
 | Platform | Archive Format | Included Tools | Baseline |
 | :--- | :--- | :--- | :--- |
 | **`linux-x64`** | `.tar.xz` | `yosys` (with built-in `read_slang`), `yosys-abc`, `yosys-config`, `verilator`, `opt`, `llc`, `llvm-link`, `clang`, `llvm-nm` | Ubuntu 22.04 (`glibc 2.35`) clean-room verified |
-| **`windows-x64`** | `.zip` | `yosys.exe` (with built-in `read_slang`), `yosys-abc.exe`, `opt.exe`, `llc.exe`, `llvm-link.exe` (optional `clang.exe`) | Windows x64 (self-contained DLLs in `bin/`) |
+| **`windows-x64`** | `.zip` | `yosys.exe` (with built-in `read_slang`), `yosys-abc.exe`, `opt.exe`, `llc.exe`, `llvm-link.exe`, `clang.exe` | Windows x64 (self-contained DLLs in `bin/`) |
 
 - **Linux layout isolation**: OSS CAD Suite's private runtime libraries live under `opt/oss-cad-suite/` behind thin `bin/` wrappers, while LLVM binaries and libraries live at `bin/` and `lib/` — preventing private `glibc` collisions with host-linked LLVM binaries.
 - **Windows layout**: Required runtime DLLs are co-located in `bin/` alongside `.exe` binaries so tools launch with no extra DLL search paths.
@@ -35,7 +35,7 @@ rtljet toolchain install \
    - `version`: Release tag (leave blank to default to UTC date `YYYY-MM-DD`).
    - `oss_cad_tag`: Upstream `YosysHQ/oss-cad-suite-build` tag (e.g. `latest` or `2026-12-25`).
    - `llvm_version`: Upstream `llvm/llvm-project` version (default `21.1.8`).
-   - `include_windows_clang`: Whether to include `clang.exe` in the Windows zip (default `false` to keep B1 slim).
+   - `include_windows_clang`: Whether to include `clang.exe` in the Windows zip (default `true`, for `RefModel.from_c` / `ActorModel.from_c`).
    - `publish_release`: Set `false` for a dry-run artifact build, or `true` to create the GitHub Release with `registry.json` and `SHA256SUMS.txt`.
 4. After publication, update `DEFAULT_TOOLCHAIN_VERSION` and pinned SHA-256 values in `rtljet`'s `src/rtljet/toolchain.py`.
 

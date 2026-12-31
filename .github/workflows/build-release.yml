@@ -19,9 +19,9 @@ on:
         default: "21.1.8"
         type: string
       include_windows_clang:
-        description: "Include clang.exe in Windows x64 zip (adds ~40 MiB)"
+        description: "Include clang.exe in Windows x64 zip (enabled by default for RefModel.from_c / ActorModel.from_c)"
         required: false
-        default: false
+        default: true
         type: boolean
       publish_release:
         description: "Publish GitHub Release (false = dry-run Actions artifacts only)"

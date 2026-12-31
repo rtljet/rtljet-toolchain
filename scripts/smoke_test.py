@@ -54,6 +54,13 @@ define i32 @main_fn(i32 %x) {
 }
 """
 
+_SAMPLE_FREESTANDING_C = """\
+#include <stdint.h>
+uint32_t smoke_ref_step(uint32_t a, uint32_t b) {
+    return (a + b) ^ UINT32_C(0x5a5a5a5a);
+}
+"""
+
 _GLIBC_VER_RE = re.compile(r"GLIBC_(\d+)\.(\d+)")
 
 
@@ -222,6 +229,28 @@ def main(argv: list[str] | None = None) -> int:
             _run([verilator, "--version"], env=env, cwd=td_p, label="verilator --version")
             _run([verilator, "--cc", "-Mdir", str(td_p / "vobj"), str(sv)], env=env, cwd=td_p, label="verilator --cc")
             _run([clang, "--version"], env=env, cwd=td_p, label="clang --version")
+            c_in = td_p / "ref_smoke.c"
+            c_ll = td_p / "ref_smoke.ll"
+            c_in.write_text(_SAMPLE_FREESTANDING_C, encoding="utf-8")
+            _run(
+                [
+                    clang,
+                    "-O2",
+                    "-S",
+                    "-emit-llvm",
+                    "--target=nvptx64-nvidia-cuda",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    str(c_in),
+                    "-o",
+                    str(c_ll),
+                ],
+                env=env,
+                cwd=td_p,
+                label="clang freestanding nvptx64 IR",
+            )
+            if "smoke_ref_step" not in c_ll.read_text(encoding="utf-8"):
+                raise RuntimeError("clang NVPTX64 IR output missing 'smoke_ref_step'")
             _run([llvm_nm, "--version"], env=env, cwd=td_p, label="llvm-nm --version")
             max_glibc = None
             if args.max_glibc:
@@ -230,6 +259,28 @@ def main(argv: list[str] | None = None) -> int:
             _check_linux_glibc_ceiling(tc_root, max_glibc)
         elif args.expect_clang:
             _run([clang, "--version"], env=env, cwd=td_p, label="clang.exe --version")
+            c_in = td_p / "ref_smoke.c"
+            c_ll = td_p / "ref_smoke.ll"
+            c_in.write_text(_SAMPLE_FREESTANDING_C, encoding="utf-8")
+            _run(
+                [
+                    clang,
+                    "-O2",
+                    "-S",
+                    "-emit-llvm",
+                    "--target=nvptx64-nvidia-cuda",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    str(c_in),
+                    "-o",
+                    str(c_ll),
+                ],
+                env=env,
+                cwd=td_p,
+                label="clang.exe freestanding nvptx64 IR",
+            )
+            if "smoke_ref_step" not in c_ll.read_text(encoding="utf-8"):
+                raise RuntimeError("clang.exe NVPTX64 IR output missing 'smoke_ref_step'")
 
     print(f"[smoke] ALL CHECKS PASSED for {args.platform} ({tc_root})")
     return 0

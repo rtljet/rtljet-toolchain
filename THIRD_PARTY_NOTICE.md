@@ -18,6 +18,6 @@
 - **License**: Apache License v2.0 with LLVM Exceptions (`Apache-2.0 WITH LLVM-exception`)
 - **Components redistributed**:
   - **Linux**: `opt`, `llc`, `llvm-link`, `clang`, `llvm-nm` and required LLVM runtime shared libraries (if dynamically linked).
-  - **Windows**: `opt.exe`, `llc.exe`, `llvm-link.exe` (and optionally `clang.exe`) and required runtime DLLs.
+  - **Windows**: `opt.exe`, `llc.exe`, `llvm-link.exe`, `clang.exe` (and freestanding Clang resource headers) and required runtime DLLs.
 
 Each release archive includes a `THIRD_PARTY_LICENSES/` directory containing this notice and any upstream license files extracted from the source distributions.
