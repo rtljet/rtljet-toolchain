@@ -85,7 +85,7 @@ def _should_keep(parts: tuple[str, ...], *, preset: str, include_clang: bool) ->
     if preset == "llvm-windows":
         if head in ("bin", "lib") and len(sub) == 2:
             low = sub[1].lower()
-            if low in ("opt.exe", "llc.exe", "llvm-link.exe") or low.endswith(".dll"):
+            if low in ("opt.exe", "llc.exe", "llvm-link.exe", "llvm-nm.exe") or low.endswith(".dll"):
                 return True
             if include_clang and (low == "clang.exe" or _CLANG_WIN_VER_RE.fullmatch(low)):
                 return True

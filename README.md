@@ -9,10 +9,10 @@ This repository contains **only** reproducible packaging scripts, clean-room smo
 | Platform | Archive Format | Included Tools | Baseline |
 | :--- | :--- | :--- | :--- |
 | **`linux-x64`** | `.tar.xz` | `yosys` (with built-in `read_slang`), `yosys-abc`, `yosys-config`, `verilator`, `opt`, `llc`, `llvm-link`, `clang`, `llvm-nm` | Ubuntu 22.04 (`glibc 2.35`) clean-room verified |
-| **`windows-x64`** | `.zip` | `yosys.exe` (with built-in `read_slang`), `yosys-abc.exe`, `opt.exe`, `llc.exe`, `llvm-link.exe`, `clang.exe` | Windows x64 (self-contained DLLs in `bin/`) |
+| **`windows-x64`** | `.zip` | `yosys.exe` (with built-in `read_slang`), `yosys-abc.exe`, `verilator.exe` (full `--build` + VCD/FST), `g++.exe`, `gcc.exe`, `make.exe`, `ar.exe`, `nm.exe`, `opt.exe`, `llc.exe`, `llvm-link.exe`, `clang.exe`, `llvm-nm.exe` | Windows x64 (full B1+B2, DLL-isolated native `.exe` shims) |
 
 - **Linux layout isolation**: OSS CAD Suite's private runtime libraries live under `opt/oss-cad-suite/` behind thin `bin/` wrappers, while LLVM binaries and libraries live at `bin/` and `lib/` — preventing private `glibc` collisions with host-linked LLVM binaries.
-- **Windows layout**: Required runtime DLLs are co-located in `bin/` alongside `.exe` binaries so tools launch with no extra DLL search paths.
+- **Windows layout isolation**: OSS CAD Suite (`opt/oss-cad-suite/`), LLVM (`opt/llvm/`), MSYS2 UCRT64 (`opt/ucrt64/`), and minimal POSIX make helpers (`opt/posix/`) each reside in isolated runtime directories behind native Win32 `.exe` shims in `bin/` — preventing MinGW/LLVM DLL conflicts and making compiled Verilator simulators (`V<top>.exe`) run standalone.
 - **Security**: Every release includes `registry.json` (`schema_version: 1`) with pinned SHA-256 checksums, and every archive passes symlink-containment and clean-room synthesis/NVPTX64 codegen smoke tests before upload.
 
 ## Usage with `rtljet`

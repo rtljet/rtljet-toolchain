@@ -18,6 +18,16 @@
 - **License**: Apache License v2.0 with LLVM Exceptions (`Apache-2.0 WITH LLVM-exception`)
 - **Components redistributed**:
   - **Linux**: `opt`, `llc`, `llvm-link`, `clang`, `llvm-nm` and required LLVM runtime shared libraries (if dynamically linked).
-  - **Windows**: `opt.exe`, `llc.exe`, `llvm-link.exe`, `clang.exe` (and freestanding Clang resource headers) and required runtime DLLs.
+  - **Windows**: `opt.exe`, `llc.exe`, `llvm-link.exe`, `clang.exe`, `llvm-nm.exe` (and freestanding Clang resource headers) and required runtime DLLs.
+
+## 3. MSYS2 UCRT64 / MinGW-w64 & GNU Tools *(Windows full archive)*
+
+- **Upstream**: https://www.msys2.org/ and https://github.com/msys2/MINGW-packages
+- **Components redistributed**:
+  - **Verilator** (`verilator_bin.exe`, `share/verilator/`): LGPL-3.0 OR Artistic-2.0 — https://github.com/verilator/verilator
+  - **GCC / Binutils / MinGW-w64 UCRT64** (`g++.exe`, `gcc.exe`, `ar.exe`, `nm.exe`, `ld.exe`, `as.exe`, headers & runtime libraries): GPL-3.0 with GCC Runtime Library Exception / ZPL-2.1 / MIT
+  - **GNU Make** (`mingw32-make.exe` / `make.exe`): GPL-3.0 — https://www.gnu.org/software/make/
+  - **zlib** (`libz.a`, `zlib.h` for FST waveform tracing): Zlib License — https://zlib.net/
+  - **MSYS2 minimal shell utilities** (`sh.exe`, `cat.exe`, `xargs.exe`, `rm.exe`, `mkdir.exe`, `uname.exe`, `msys-2.0.dll`): GPL-3.0 / LGPL-3.0 / Cygwin License — https://github.com/msys2/MSYS2-packages
 
 Each release archive includes a `THIRD_PARTY_LICENSES/` directory containing this notice and any upstream license files extracted from the source distributions.

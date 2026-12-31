@@ -5,6 +5,7 @@ $ToolchainVersion = if ($env:TOOLCHAIN_VERSION) { $env:TOOLCHAIN_VERSION } else 
 $OssCadTag = if ($env:OSS_CAD_TAG) { $env:OSS_CAD_TAG } else { "latest" }
 $LlvmVersion = if ($env:LLVM_VERSION) { $env:LLVM_VERSION } else { "21.1.8" }
 $IncludeClang = -not ($env:INCLUDE_WINDOWS_CLANG -eq "false" -or $env:INCLUDE_WINDOWS_CLANG -eq "0")
+$Msys2Root = if ($env:MSYS2_LOCATION) { $env:MSYS2_LOCATION } else { "" }
 $CleanupDownloads = ($env:CLEANUP_DOWNLOADS -eq "true" -or $env:CLEANUP_DOWNLOADS -eq "1")
 $WorkDir = if ($env:WORK_DIR) { $env:WORK_DIR } else { Join-Path $RepoRoot "work\windows-x64" }
 $DistDir = if ($env:DIST_DIR) { $env:DIST_DIR } else { Join-Path $RepoRoot "dist" }
@@ -19,7 +20,7 @@ $OutArchive = Join-Path $DistDir "$PkgName.zip"
 
 New-Item -ItemType Directory -Force -Path $DlDir, $ExtDir, $StageParent, $DistDir | Out-Null
 
-Write-Host "[build-windows] version=$ToolchainVersion oss_cad_tag=$OssCadTag llvm_version=$LlvmVersion include_clang=$IncludeClang"
+Write-Host "[build-windows] version=$ToolchainVersion oss_cad_tag=$OssCadTag llvm_version=$LlvmVersion include_clang=$IncludeClang msys2_root=$Msys2Root"
 python "$RepoRoot\scripts\resolve_upstream.py" `
   --platform windows-x64 `
   --oss-cad-tag $OssCadTag `
@@ -93,12 +94,14 @@ $PruneArgs = @(
   "--version", $ToolchainVersion
 )
 if ($IncludeClang) { $PruneArgs += "--include-clang" }
+if ($Msys2Root) { $PruneArgs += @("--msys2-root", $Msys2Root) }
 python @PruneArgs
 if ($LASTEXITCODE -ne 0) { throw "prune_tools.py failed" }
 if ($CleanupDownloads) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $OssExt, $LlvmExt }
 
 $SmokeArgs = @("$RepoRoot\scripts\smoke_test.py", "--tc-root", $StageDir, "--platform", "windows-x64")
 if ($IncludeClang) { $SmokeArgs += "--expect-clang" }
+if ($Msys2Root) { $SmokeArgs += "--expect-verilator" }
 python @SmokeArgs
 if ($LASTEXITCODE -ne 0) { throw "smoke_test.py (stage) failed" }
 
@@ -128,6 +131,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "zip extraction failed" }
   $SmokeArgs2 = @("$RepoRoot\scripts\smoke_test.py", "--tc-root", (Join-Path $VerifyDir $PkgName), "--platform", "windows-x64")
   if ($IncludeClang) { $SmokeArgs2 += "--expect-clang" }
+  if ($Msys2Root) { $SmokeArgs2 += "--expect-verilator" }
   python @SmokeArgs2
   if ($LASTEXITCODE -ne 0) { throw "smoke_test.py (unpacked archive) failed" }
 } finally {

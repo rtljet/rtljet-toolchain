@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
@@ -421,70 +422,25 @@ def _find_windows_binary(roots: Iterable[Path], name: str) -> Path:
     return matches[0]
 
 
-def prune_windows(
+def _copy_pe_dll_closure(
+    seed_pe: Iterable[Path],
     *,
-    oss_root: Path,
-    llvm_root: Path,
-    out_dir: Path,
-    repo_root: Path,
-    upstream_meta: dict,
-    version: str,
-    include_clang: bool = False,
-) -> None:
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    bin_dir = out_dir / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Copy OSS CAD Suite Yosys + ABC + share/yosys
-    oss_exes = ("yosys.exe", "yosys-abc.exe")
-    seed_pe: list[Path] = []
-    for exe in oss_exes:
-        src = _find_windows_binary((oss_root,), exe)
-        dst = bin_dir / exe
-        shutil.copy2(src, dst)
-        seed_pe.append(dst)
-
-    yosys_share = oss_root / "share" / "yosys"
-    if not yosys_share.is_dir():
-        raise FileNotFoundError(f"Expected share/yosys directory not found in {oss_root}")
-    shutil.copytree(yosys_share, out_dir / "share" / "yosys", symlinks=False, dirs_exist_ok=True)
-
-    # 2. Copy LLVM Windows tools (opt, llc, llvm-link, optional clang)
-    llvm_exes = ["opt.exe", "llc.exe", "llvm-link.exe"]
-    if include_clang:
-        llvm_exes.append("clang.exe")
-    for exe in llvm_exes:
-        src = _find_windows_binary((llvm_root,), exe)
-        dst = bin_dir / exe
-        shutil.copy2(src, dst)
-        seed_pe.append(dst)
-
-    if include_clang:
-        clang_lib_dir = llvm_root / "lib" / "clang"
-        if clang_lib_dir.is_dir():
-            for inc_dir in clang_lib_dir.glob("*/include"):
-                rel_inc = inc_dir.relative_to(llvm_root)
-                shutil.copytree(inc_dir, out_dir / rel_inc, symlinks=False, dirs_exist_ok=True)
-
-    # 3. Build case-insensitive DLL search index across OSS CAD Suite and LLVM bin/lib dirs
+    search_dirs: Iterable[Path],
+    dst_dir: Path,
+) -> int:
+    """Copy transitive non-system PE DLL dependencies for `seed_pe` into `dst_dir`."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
     dll_index: dict[str, Path] = {}
-    for search_dir in (
-        oss_root / "lib",
-        oss_root / "bin",
-        llvm_root / "bin",
-        llvm_root / "lib",
-    ):
+    for search_dir in search_dirs:
         if not search_dir.is_dir():
             continue
         for item in sorted(search_dir.iterdir()):
             if item.is_file() and item.suffix.lower() == ".dll":
                 dll_index.setdefault(item.name.lower(), item)
 
-    # Compute transitive DLL closure directly into <out>/bin/
     queue: deque[Path] = deque(seed_pe)
     scanned: set[Path] = set()
-    copied_dlls = 0
+    copied = 0
     while queue:
         cur = queue.popleft()
         if cur in scanned:
@@ -497,19 +453,405 @@ def prune_windows(
             src_dll = dll_index.get(low)
             if src_dll is None:
                 continue
-            dst_dll = bin_dir / src_dll.name
+            dst_dll = dst_dir / src_dll.name
             if not dst_dll.exists():
                 shutil.copy2(src_dll, dst_dll)
-                copied_dlls += 1
+                copied += 1
                 queue.append(dst_dll)
+    return copied
 
-    print(f"[prune-windows] {len(seed_pe)} executables, {copied_dlls} runtime DLLs copied into bin/")
 
-    _copy_licenses(repo_root, out_dir, (oss_root, llvm_root))
+def _c_escape_str(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _compile_win_shim(
+    *,
+    gcc_exe: Path,
+    ucrt_bin_dir: Path,
+    shim_c: Path,
+    out_exe: Path,
+    target_rel: str,
+    prepend_path_rel: str | None = None,
+    verilator_root_rel: str | None = None,
+    make_rel: str | None = None,
+) -> None:
+    """Compile a self-contained Win32 native launcher shim into `out_exe`."""
+    out_exe.parent.mkdir(parents=True, exist_ok=True)
+    cfg_lines = [f'#define SHIM_TARGET_REL "{_c_escape_str(target_rel)}"']
+    if prepend_path_rel:
+        cfg_lines.append(f'#define SHIM_PREPEND_PATH_REL "{_c_escape_str(prepend_path_rel)}"')
+    if verilator_root_rel:
+        cfg_lines.append(f'#define SHIM_VERILATOR_ROOT_REL "{_c_escape_str(verilator_root_rel)}"')
+    if make_rel:
+        cfg_lines.append(f'#define SHIM_MAKE_REL "{_c_escape_str(make_rel)}"')
+
+    env = os.environ.copy()
+    env["PATH"] = f"{ucrt_bin_dir}{os.pathsep}{env.get('PATH', '')}"
+
+    with tempfile.TemporaryDirectory(prefix="rtljet_shim_") as td:
+        td_p = Path(td)
+        (td_p / "shim_cfg.h").write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+        cmd = [
+            str(gcc_exe),
+            "-Os",
+            "-s",
+            "-municode",
+            "-static-libgcc",
+            f"-I{td_p}",
+            str(shim_c),
+            "-o",
+            str(out_exe),
+        ]
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to compile Windows shim {out_exe.name} (rc={proc.returncode}):\n"
+                f"{proc.stdout}\n{proc.stderr}"
+            )
+
+
+def _patch_windows_verilated_mk(verilated_mk: Path) -> None:
+    """Patch MSYS2 verilated.mk for portable Windows python + standalone static C++/GCC runtimes."""
+    if not verilated_mk.is_file():
+        return
+    txt = verilated_mk.read_text(encoding="utf-8")
+    # Avoid invoking broken Microsoft Store `python3.exe` alias; honor PYTHON3 env var if set
+    txt = re.sub(r"^PYTHON3\s*=\s*.*$", "PYTHON3 ?= python", txt, flags=re.MULTILINE)
+    # Link libgcc & libstdc++ statically into compiled Verilator simulators so V<top>.exe runs standalone
+    def _add_static_flags(m: re.Match[str]) -> str:
+        cur = m.group(1).strip()
+        extra = "-static-libgcc -static-libstdc++"
+        if extra in cur:
+            return m.group(0)
+        return f"CFG_LDFLAGS_VERILATED = {cur} {extra}".rstrip()
+
+    txt_new, n_sub = re.subn(
+        r"^CFG_LDFLAGS_VERILATED\s*=\s*(.*)$",
+        _add_static_flags,
+        txt,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n_sub == 0:
+        txt_new = txt + "\nCFG_LDFLAGS_VERILATED += -static-libgcc -static-libstdc++\n"
+    verilated_mk.write_text(txt_new, encoding="utf-8")
+
+
+_WINDOWS_UCRT_BINS = (
+    "verilator_bin.exe",
+    "g++.exe",
+    "gcc.exe",
+    "cpp.exe",
+    "ar.exe",
+    "nm.exe",
+    "ld.exe",
+    "ld.bfd.exe",
+    "as.exe",
+    "ranlib.exe",
+    "strip.exe",
+    "objdump.exe",
+    "mingw32-make.exe",
+)
+
+_WINDOWS_POSIX_REQUIRED = (
+    "sh.exe",
+    "cat.exe",
+    "xargs.exe",
+    "rm.exe",
+    "mkdir.exe",
+    "uname.exe",
+)
+
+_WINDOWS_POSIX_OPTIONAL = (
+    "bash.exe",
+    "cp.exe",
+    "mv.exe",
+    "sed.exe",
+    "tr.exe",
+    "echo.exe",
+    "true.exe",
+    "false.exe",
+    "dirname.exe",
+    "basename.exe",
+    "cygpath.exe",
+    "which.exe",
+    "expr.exe",
+    "test.exe",
+)
+
+_UCRT_LIB_SKIP_DIRS = frozenset({
+    "cmake",
+    "pkgconfig",
+    "perl5",
+    "terminfo",
+    "girepository-1.0",
+    "gettext",
+    "itcl4",
+    "sqlite3",
+    "tdbc",
+})
+
+
+def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
+    """Stage isolated UCRT64 (Verilator + GCC + Make + zlib) and minimal MSYS POSIX tools."""
+    ucrt_src = msys2_root / "ucrt64"
+    msys_usr_bin = msys2_root / "usr" / "bin"
+    if not (ucrt_src / "bin").is_dir():
+        raise FileNotFoundError(f"MSYS2 UCRT64 bin directory not found under {msys2_root}")
+    if not msys_usr_bin.is_dir():
+        raise FileNotFoundError(f"MSYS2 usr/bin directory not found under {msys2_root}")
+
+    ucrt_dst = out_dir / "opt" / "ucrt64"
+    ucrt_bin_dst = ucrt_dst / "bin"
+    ucrt_bin_dst.mkdir(parents=True, exist_ok=True)
+
+    # 1. Copy UCRT64 executables
+    ucrt_seeds: list[Path] = []
+    for name in _WINDOWS_UCRT_BINS:
+        src = ucrt_src / "bin" / name
+        if not src.is_file():
+            if name in ("ld.bfd.exe", "strip.exe", "objdump.exe"):
+                continue
+            raise FileNotFoundError(f"Expected MSYS2 UCRT64 binary not found: {src}")
+        dst = ucrt_bin_dst / name
+        shutil.copy2(src, dst)
+        ucrt_seeds.append(dst)
+
+    # Provide `make.exe` as a direct copy of native Win32 `mingw32-make.exe`
+    shutil.copy2(ucrt_bin_dst / "mingw32-make.exe", ucrt_bin_dst / "make.exe")
+
+    # 2. Copy UCRT64 headers (skip unrelated python/tcl/tk headers if present)
+    inc_src = ucrt_src / "include"
+    if inc_src.is_dir():
+        inc_dst = ucrt_dst / "include"
+        inc_dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted(inc_src.iterdir()):
+            low = item.name.lower()
+            if item.is_dir() and low.startswith(("python", "tcl", "tk", "perl")):
+                continue
+            if item.is_dir():
+                shutil.copytree(item, inc_dst / item.name, symlinks=False, dirs_exist_ok=True)
+            elif item.is_file():
+                shutil.copy2(item, inc_dst / item.name)
+
+    # 3. Copy UCRT64 libraries + GCC internal compiler binaries (cc1, cc1plus, collect2, lto1)
+    lib_src = ucrt_src / "lib"
+    lib_dst = ucrt_dst / "lib"
+    lib_dst.mkdir(parents=True, exist_ok=True)
+    static_prefer_stems = {"libz", "libwinpthread", "libpthread", "libatomic"}
+    if lib_src.is_dir():
+        for item in sorted(lib_src.iterdir()):
+            low = item.name.lower()
+            if item.is_dir():
+                if low in _UCRT_LIB_SKIP_DIRS or low.startswith(("python", "tcl", "tk")):
+                    continue
+                if low in ("gcc", "bfd-plugins"):
+                    shutil.copytree(item, lib_dst / item.name, symlinks=False, dirs_exist_ok=True)
+            elif item.is_file():
+                if low.endswith(".dll.a"):
+                    stem = low[: -len(".dll.a")]
+                    if stem in static_prefer_stems and (lib_src / f"{stem}.a").is_file():
+                        # Force static archive linkage so compiled V<top>.exe runs without MinGW DLLs
+                        continue
+                if low.endswith((".a", ".o", ".def")):
+                    shutil.copy2(item, lib_dst / item.name)
+
+    # Copy target triple sysroot dir if present
+    triple_src = ucrt_src / "x86_64-w64-mingw32"
+    if triple_src.is_dir():
+        shutil.copytree(triple_src, ucrt_dst / "x86_64-w64-mingw32", symlinks=False, dirs_exist_ok=True)
+
+    # Scan GCC internal executables (cc1plus.exe, cc1.exe, collect2.exe, lto1.exe) for DLL closure
+    gcc_lib_dst = lib_dst / "gcc"
+    if gcc_lib_dst.is_dir():
+        ucrt_seeds.extend(gcc_lib_dst.rglob("*.exe"))
+
+    n_ucrt_dlls = _copy_pe_dll_closure(
+        ucrt_seeds,
+        search_dirs=(ucrt_src / "bin",),
+        dst_dir=ucrt_bin_dst,
+    )
+
+    # 4. Copy Verilator share/ data & verilator_includer helper, then patch verilated.mk
+    vshare_src = ucrt_src / "share" / "verilator"
+    if not vshare_src.is_dir():
+        raise FileNotFoundError(f"Expected Verilator share dir not found: {vshare_src}")
+    vshare_dst = ucrt_dst / "share" / "verilator"
+    shutil.copytree(vshare_src, vshare_dst, symlinks=False, dirs_exist_ok=True)
+
+    includer_dst = vshare_dst / "bin" / "verilator_includer"
+    if not includer_dst.is_file():
+        for cand in (ucrt_src / "bin" / "verilator_includer", vshare_src / "bin" / "verilator_includer"):
+            if cand.is_file():
+                includer_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cand, includer_dst)
+                break
+    _patch_windows_verilated_mk(vshare_dst / "include" / "verilated.mk")
+
+    # 5. Stage minimal MSYS2 POSIX utilities needed by verilated.mk recipes (sh, cat, xargs, rm, mkdir, uname)
+    posix_dst = out_dir / "opt" / "posix"
+    posix_bin = posix_dst / "bin"
+    posix_bin.mkdir(parents=True, exist_ok=True)
+    (posix_dst / "tmp").mkdir(parents=True, exist_ok=True)
+    (posix_dst / "tmp" / ".keep").write_text("", encoding="utf-8")
+
+    posix_seeds: list[Path] = []
+    for name in _WINDOWS_POSIX_REQUIRED:
+        src = msys_usr_bin / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Expected MSYS2 POSIX utility not found: {src}")
+        dst = posix_bin / name
+        shutil.copy2(src, dst)
+        posix_seeds.append(dst)
+    for name in _WINDOWS_POSIX_OPTIONAL:
+        src = msys_usr_bin / name
+        if src.is_file():
+            dst = posix_bin / name
+            shutil.copy2(src, dst)
+            posix_seeds.append(dst)
+
+    n_posix_dlls = _copy_pe_dll_closure(
+        posix_seeds,
+        search_dirs=(msys_usr_bin,),
+        dst_dir=posix_bin,
+    )
+    print(
+        f"[prune-windows] UCRT64: {len(ucrt_seeds)} exes, {n_ucrt_dlls} DLLs; "
+        f"POSIX: {len(posix_seeds)} utils, {n_posix_dlls} DLLs"
+    )
+
+
+def prune_windows(
+    *,
+    oss_root: Path,
+    llvm_root: Path,
+    out_dir: Path,
+    repo_root: Path,
+    upstream_meta: dict,
+    version: str,
+    include_clang: bool = True,
+    msys2_root: Path | None = None,
+) -> None:
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    bin_dir = out_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    full_mode = msys2_root is not None
+
+    # 1. Stage OSS CAD Suite (isolated under opt/oss-cad-suite/ in full mode to avoid MinGW DLL clashes)
+    oss_base = (out_dir / "opt" / "oss-cad-suite") if full_mode else out_dir
+    oss_bin_dir = oss_base / "bin"
+    oss_bin_dir.mkdir(parents=True, exist_ok=True)
+    oss_seeds: list[Path] = []
+    for exe in ("yosys.exe", "yosys-abc.exe"):
+        src = _find_windows_binary((oss_root,), exe)
+        dst = oss_bin_dir / exe
+        shutil.copy2(src, dst)
+        oss_seeds.append(dst)
+
+    yosys_share = oss_root / "share" / "yosys"
+    if not yosys_share.is_dir():
+        raise FileNotFoundError(f"Expected share/yosys directory not found in {oss_root}")
+    shutil.copytree(yosys_share, oss_base / "share" / "yosys", symlinks=False, dirs_exist_ok=True)
+    n_oss_dlls = _copy_pe_dll_closure(
+        oss_seeds,
+        search_dirs=(oss_root / "lib", oss_root / "bin"),
+        dst_dir=oss_bin_dir,
+    )
+    print(f"[prune-windows] OSS CAD Suite: {len(oss_seeds)} exes, {n_oss_dlls} DLLs")
+
+    # 2. Stage LLVM tools (isolated under opt/llvm/ in full mode)
+    llvm_base = (out_dir / "opt" / "llvm") if full_mode else out_dir
+    llvm_bin_dir = llvm_base / "bin"
+    llvm_bin_dir.mkdir(parents=True, exist_ok=True)
+    llvm_exes = ["opt.exe", "llc.exe", "llvm-link.exe", "llvm-nm.exe"]
+    if include_clang:
+        llvm_exes.append("clang.exe")
+    llvm_seeds: list[Path] = []
+    for exe in llvm_exes:
+        src = _find_windows_binary((llvm_root,), exe)
+        dst = llvm_bin_dir / exe
+        shutil.copy2(src, dst)
+        llvm_seeds.append(dst)
+
+    if include_clang:
+        clang_lib_dir = llvm_root / "lib" / "clang"
+        if clang_lib_dir.is_dir():
+            for inc_dir in clang_lib_dir.glob("*/include"):
+                rel_inc = inc_dir.relative_to(llvm_root)
+                shutil.copytree(inc_dir, llvm_base / rel_inc, symlinks=False, dirs_exist_ok=True)
+
+    n_llvm_dlls = _copy_pe_dll_closure(
+        llvm_seeds,
+        search_dirs=(llvm_root / "bin", llvm_root / "lib"),
+        dst_dir=llvm_bin_dir,
+    )
+    print(f"[prune-windows] LLVM: {len(llvm_seeds)} exes, {n_llvm_dlls} DLLs")
+
+    # 3. Stage MSYS2 UCRT64 (Verilator + GCC + Make + zlib) + minimal POSIX helpers + compile native bin/*.exe shims
+    if full_mode and msys2_root is not None:
+        _stage_windows_msys2(msys2_root, out_dir)
+        ucrt_bin_live = msys2_root / "ucrt64" / "bin"
+        gcc_live = ucrt_bin_live / "gcc.exe"
+        shim_c = repo_root / "scripts" / "win_shim.c"
+
+        shim_specs: list[tuple[str, str, str | None, str | None, str | None]] = [
+            # (bin_name, target_rel, prepend_path_rel, verilator_root_rel, make_rel)
+            ("yosys.exe", r"\opt\oss-cad-suite\bin\yosys.exe", r"\opt\oss-cad-suite\bin", None, None),
+            ("yosys-abc.exe", r"\opt\oss-cad-suite\bin\yosys-abc.exe", r"\opt\oss-cad-suite\bin", None, None),
+            ("opt.exe", r"\opt\llvm\bin\opt.exe", r"\opt\llvm\bin", None, None),
+            ("llc.exe", r"\opt\llvm\bin\llc.exe", r"\opt\llvm\bin", None, None),
+            ("llvm-link.exe", r"\opt\llvm\bin\llvm-link.exe", r"\opt\llvm\bin", None, None),
+            ("llvm-nm.exe", r"\opt\llvm\bin\llvm-nm.exe", r"\opt\llvm\bin", None, None),
+            (
+                "verilator.exe",
+                r"\opt\ucrt64\bin\verilator_bin.exe",
+                r"\opt\ucrt64\bin;\opt\posix\bin",
+                r"\opt\ucrt64\share\verilator",
+                r"\opt\ucrt64\bin\make.exe",
+            ),
+            (
+                "verilator_bin.exe",
+                r"\opt\ucrt64\bin\verilator_bin.exe",
+                r"\opt\ucrt64\bin;\opt\posix\bin",
+                r"\opt\ucrt64\share\verilator",
+                r"\opt\ucrt64\bin\make.exe",
+            ),
+            ("g++.exe", r"\opt\ucrt64\bin\g++.exe", r"\opt\ucrt64\bin", None, None),
+            ("gcc.exe", r"\opt\ucrt64\bin\gcc.exe", r"\opt\ucrt64\bin", None, None),
+            ("make.exe", r"\opt\ucrt64\bin\make.exe", r"\opt\ucrt64\bin;\opt\posix\bin", None, None),
+            ("ar.exe", r"\opt\ucrt64\bin\ar.exe", r"\opt\ucrt64\bin", None, None),
+            ("nm.exe", r"\opt\ucrt64\bin\nm.exe", r"\opt\ucrt64\bin", None, None),
+        ]
+        if include_clang:
+            shim_specs.append(("clang.exe", r"\opt\llvm\bin\clang.exe", r"\opt\llvm\bin", None, None))
+
+        for bin_name, target_rel, prepend_rel, vroot_rel, make_rel in shim_specs:
+            _compile_win_shim(
+                gcc_exe=gcc_live,
+                ucrt_bin_dir=ucrt_bin_live,
+                shim_c=shim_c,
+                out_exe=bin_dir / bin_name,
+                target_rel=target_rel,
+                prepend_path_rel=prepend_rel,
+                verilator_root_rel=vroot_rel,
+                make_rel=make_rel,
+            )
+        print(f"[prune-windows] Compiled {len(shim_specs)} native Win32 shims into bin/")
+
+    lic_sources: list[Path] = [oss_root, llvm_root]
+    if msys2_root is not None:
+        vlic = msys2_root / "ucrt64" / "share" / "licenses" / "verilator"
+        if vlic.is_dir():
+            lic_sources.append(vlic)
+    _copy_licenses(repo_root, out_dir, lic_sources)
     meta_out = {
         "toolchain_version": version,
         "platform": "windows-x64",
         "include_clang": include_clang,
+        "include_verilator_b2": full_mode,
         "upstream": upstream_meta,
     }
     (out_dir / ".rtljet-toolchain-upstream.json").write_text(
@@ -527,6 +869,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--upstream-meta", required=True, type=Path)
     ap.add_argument("--version", required=True)
     ap.add_argument("--include-clang", action="store_true")
+    ap.add_argument("--msys2-root", type=Path, default=None)
     args = ap.parse_args(argv)
 
     meta = json.loads(args.upstream_meta.read_text(encoding="utf-8"))
@@ -548,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
             upstream_meta=meta,
             version=args.version,
             include_clang=args.include_clang,
+            msys2_root=args.msys2_root.resolve() if args.msys2_root else None,
         )
     return 0
 

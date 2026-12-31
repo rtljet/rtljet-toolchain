@@ -67,7 +67,7 @@ jobs:
           rm -rf /var/lib/apt/lists/*
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Build, prune & clean-room smoke test Linux x64 toolchain
         env:
@@ -81,7 +81,7 @@ jobs:
           ./scripts/build_linux.sh
 
       - name: Upload Linux x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: dist-linux-x64
           path: |
@@ -94,12 +94,24 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+
+      - name: Set up MSYS2 UCRT64 (Verilator + MinGW-w64 GCC + Make + zlib)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-verilator
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-zlib
 
       - name: Build, prune & clean-room smoke test Windows x64 toolchain
         shell: pwsh
@@ -109,12 +121,13 @@ jobs:
           OSS_CAD_TAG: ${{ inputs.oss_cad_tag }}
           LLVM_VERSION: ${{ inputs.llvm_version }}
           INCLUDE_WINDOWS_CLANG: ${{ inputs.include_windows_clang }}
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
           CLEANUP_DOWNLOADS: "1"
         run: |
           ./scripts/build_windows.ps1
 
       - name: Upload Windows x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: dist-windows-x64
           path: |
@@ -127,10 +140,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Download platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
@@ -147,7 +160,7 @@ jobs:
           cat release_meta/registry.json
 
       - name: Upload combined release metadata artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-metadata-${{ needs.resolve-version.outputs.version }}
           path: |
