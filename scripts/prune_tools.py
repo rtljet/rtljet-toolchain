@@ -639,7 +639,7 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
     lib_src = ucrt_src / "lib"
     lib_dst = ucrt_dst / "lib"
     lib_dst.mkdir(parents=True, exist_ok=True)
-    static_prefer_stems = {"libz", "libwinpthread", "libpthread", "libatomic"}
+    static_prefer_stems = {"libz", "liblz4", "libzstd", "libwinpthread", "libpthread", "libatomic"}
     if lib_src.is_dir():
         for item in sorted(lib_src.iterdir()):
             low = item.name.lower()
@@ -665,6 +665,10 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
     # Scan GCC internal executables (cc1plus.exe, cc1.exe, collect2.exe, lto1.exe) for DLL closure
     gcc_lib_dst = lib_dst / "gcc"
     if gcc_lib_dst.is_dir():
+        # Force static libatomic if both .a and .dll.a exist inside lib/gcc
+        for dll_a in list(gcc_lib_dst.rglob("libatomic.dll.a")):
+            if (dll_a.parent / "libatomic.a").is_file():
+                dll_a.unlink()
         ucrt_seeds.extend(gcc_lib_dst.rglob("*.exe"))
 
     n_ucrt_dlls = _copy_pe_dll_closure(
@@ -689,12 +693,14 @@ def _stage_windows_msys2(msys2_root: Path, out_dir: Path) -> None:
                 break
     _patch_windows_verilated_mk(vshare_dst / "include" / "verilated.mk")
 
-    # 5. Stage minimal MSYS2 POSIX utilities needed by verilated.mk recipes (sh, cat, xargs, rm, mkdir, uname)
+    # 5. Stage minimal MSYS2 POSIX utilities under canonical <root>/usr/bin layout so msys-2.0.dll resolves /tmp cleanly
     posix_dst = out_dir / "opt" / "posix"
-    posix_bin = posix_dst / "bin"
+    posix_bin = posix_dst / "usr" / "bin"
     posix_bin.mkdir(parents=True, exist_ok=True)
     (posix_dst / "tmp").mkdir(parents=True, exist_ok=True)
     (posix_dst / "tmp" / ".keep").write_text("", encoding="utf-8")
+    (posix_dst / "etc").mkdir(parents=True, exist_ok=True)
+    (posix_dst / "etc" / "fstab").write_text("# rtljet-toolchain minimal posix fstab\n", encoding="utf-8")
 
     posix_seeds: list[Path] = []
     for name in _WINDOWS_POSIX_REQUIRED:
@@ -804,20 +810,20 @@ def prune_windows(
             (
                 "verilator.exe",
                 r"\opt\ucrt64\bin\verilator_bin.exe",
-                r"\opt\ucrt64\bin;\opt\posix\bin",
+                r"\opt\ucrt64\bin;\opt\posix\usr\bin",
                 r"\opt\ucrt64\share\verilator",
                 r"\opt\ucrt64\bin\make.exe",
             ),
             (
                 "verilator_bin.exe",
                 r"\opt\ucrt64\bin\verilator_bin.exe",
-                r"\opt\ucrt64\bin;\opt\posix\bin",
+                r"\opt\ucrt64\bin;\opt\posix\usr\bin",
                 r"\opt\ucrt64\share\verilator",
                 r"\opt\ucrt64\bin\make.exe",
             ),
             ("g++.exe", r"\opt\ucrt64\bin\g++.exe", r"\opt\ucrt64\bin", None, None),
             ("gcc.exe", r"\opt\ucrt64\bin\gcc.exe", r"\opt\ucrt64\bin", None, None),
-            ("make.exe", r"\opt\ucrt64\bin\make.exe", r"\opt\ucrt64\bin;\opt\posix\bin", None, None),
+            ("make.exe", r"\opt\ucrt64\bin\make.exe", r"\opt\ucrt64\bin;\opt\posix\usr\bin", None, None),
             ("ar.exe", r"\opt\ucrt64\bin\ar.exe", r"\opt\ucrt64\bin", None, None),
             ("nm.exe", r"\opt\ucrt64\bin\nm.exe", r"\opt\ucrt64\bin", None, None),
             ("clang.exe", r"\opt\llvm\bin\clang.exe", r"\opt\llvm\bin", None, None),

@@ -27,7 +27,7 @@
   - **Verilator** (`verilator_bin.exe`, `share/verilator/`): LGPL-3.0 OR Artistic-2.0 — https://github.com/verilator/verilator
   - **GCC / Binutils / MinGW-w64 UCRT64** (`g++.exe`, `gcc.exe`, `ar.exe`, `nm.exe`, `ld.exe`, `as.exe`, headers & runtime libraries): GPL-3.0 with GCC Runtime Library Exception / ZPL-2.1 / MIT
   - **GNU Make** (`mingw32-make.exe` / `make.exe`): GPL-3.0 — https://www.gnu.org/software/make/
-  - **zlib** (`libz.a`, `zlib.h` for FST waveform tracing): Zlib License — https://zlib.net/
+  - **zlib / lz4 / zstd** (`libz.a`, `liblz4.a`, `libzstd.a` and headers for FST waveform tracing): Zlib / BSD-2-Clause / BSD-3-Clause Licenses
   - **MSYS2 minimal shell utilities** (`sh.exe`, `cat.exe`, `xargs.exe`, `rm.exe`, `mkdir.exe`, `uname.exe`, `msys-2.0.dll`): GPL-3.0 / LGPL-3.0 / Cygwin License — https://github.com/msys2/MSYS2-packages
 
 Each release archive includes a `THIRD_PARTY_LICENSES/` directory containing this notice and any upstream license files extracted from the source distributions.
