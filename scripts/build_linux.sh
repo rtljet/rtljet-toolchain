@@ -8,6 +8,7 @@ LLVM_VERSION="${LLVM_VERSION:-21.1.8}"
 WORK_DIR="${WORK_DIR:-${REPO_ROOT}/work/linux-x64}"
 DIST_DIR="${DIST_DIR:-${REPO_ROOT}/dist}"
 MAX_GLIBC="${MAX_GLIBC:-}"
+CLEANUP_DOWNLOADS="${CLEANUP_DOWNLOADS:-0}"
 
 DL_DIR="${WORK_DIR}/downloads"
 EXT_DIR="${WORK_DIR}/extracted"
@@ -35,10 +36,23 @@ LLVM_EXT="${EXT_DIR}/llvm"
 rm -rf "${OSS_EXT}" "${LLVM_EXT}"
 mkdir -p "${OSS_EXT}" "${LLVM_EXT}"
 
-echo "[build-linux] Extracting ${OSS_ARCHIVE} ..."
-tar -xf "${OSS_ARCHIVE}" -C "${OSS_EXT}"
-echo "[build-linux] Extracting ${LLVM_ARCHIVE} ..."
-tar -xf "${LLVM_ARCHIVE}" -C "${LLVM_EXT}"
+echo "[build-linux] Selectively extracting ${OSS_ARCHIVE} ..."
+python3 "${REPO_ROOT}/scripts/extract_selective.py" \
+  --archive "${OSS_ARCHIVE}" \
+  --dest "${OSS_EXT}" \
+  --preset oss-linux
+if [ "${CLEANUP_DOWNLOADS}" = "1" ] || [ "${CLEANUP_DOWNLOADS}" = "true" ]; then
+  rm -f "${OSS_ARCHIVE}"
+fi
+
+echo "[build-linux] Selectively extracting ${LLVM_ARCHIVE} ..."
+python3 "${REPO_ROOT}/scripts/extract_selective.py" \
+  --archive "${LLVM_ARCHIVE}" \
+  --dest "${LLVM_EXT}" \
+  --preset llvm-linux
+if [ "${CLEANUP_DOWNLOADS}" = "1" ] || [ "${CLEANUP_DOWNLOADS}" = "true" ]; then
+  rm -f "${LLVM_ARCHIVE}"
+fi
 
 _find_root() {
   local base="$1"
@@ -69,6 +83,10 @@ python3 "${REPO_ROOT}/scripts/prune_tools.py" \
   --repo-root "${REPO_ROOT}" \
   --upstream-meta "${META_JSON}" \
   --version "${TOOLCHAIN_VERSION}"
+
+if [ "${CLEANUP_DOWNLOADS}" = "1" ] || [ "${CLEANUP_DOWNLOADS}" = "true" ]; then
+  rm -rf "${OSS_EXT}" "${LLVM_EXT}"
+fi
 
 SMOKE_ARGS=(--tc-root "${STAGE_DIR}" --platform linux-x64)
 if [ -n "${MAX_GLIBC}" ]; then

@@ -75,6 +75,7 @@ jobs:
           TOOLCHAIN_VERSION: ${{ needs.resolve-version.outputs.version }}
           OSS_CAD_TAG: ${{ inputs.oss_cad_tag }}
           LLVM_VERSION: ${{ inputs.llvm_version }}
+          CLEANUP_DOWNLOADS: "1"
         run: |
           chmod +x scripts/build_linux.sh
           ./scripts/build_linux.sh
@@ -108,6 +109,7 @@ jobs:
           OSS_CAD_TAG: ${{ inputs.oss_cad_tag }}
           LLVM_VERSION: ${{ inputs.llvm_version }}
           INCLUDE_WINDOWS_CLANG: ${{ inputs.include_windows_clang }}
+          CLEANUP_DOWNLOADS: "1"
         run: |
           ./scripts/build_windows.ps1
 

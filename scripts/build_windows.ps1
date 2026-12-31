@@ -5,6 +5,7 @@ $ToolchainVersion = if ($env:TOOLCHAIN_VERSION) { $env:TOOLCHAIN_VERSION } else 
 $OssCadTag = if ($env:OSS_CAD_TAG) { $env:OSS_CAD_TAG } else { "latest" }
 $LlvmVersion = if ($env:LLVM_VERSION) { $env:LLVM_VERSION } else { "21.1.8" }
 $IncludeClang = ($env:INCLUDE_WINDOWS_CLANG -eq "true" -or $env:INCLUDE_WINDOWS_CLANG -eq "1")
+$CleanupDownloads = ($env:CLEANUP_DOWNLOADS -eq "true" -or $env:CLEANUP_DOWNLOADS -eq "1")
 $WorkDir = if ($env:WORK_DIR) { $env:WORK_DIR } else { Join-Path $RepoRoot "work\windows-x64" }
 $DistDir = if ($env:DIST_DIR) { $env:DIST_DIR } else { Join-Path $RepoRoot "dist" }
 
@@ -36,43 +37,37 @@ $LlvmExt = Join-Path $ExtDir "llvm"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $OssExt, $LlvmExt
 New-Item -ItemType Directory -Force -Path $OssExt, $LlvmExt | Out-Null
 
-$SevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
-if (-not $SevenZip) {
-  $Cand7z = "C:\Program Files\7-Zip\7z.exe"
-  if (Test-Path $Cand7z) { $SevenZip = $Cand7z }
-}
-if (-not $SevenZip) { throw "7z.exe is required to extract Windows upstream archives" }
-
-function Extract-Archive([string]$ArchivePath, [string]$DestDir) {
+function Extract-Upstream([string]$ArchivePath, [string]$DestDir, [string]$Preset) {
   $Lower = $ArchivePath.ToLowerInvariant()
   if ($Lower.EndsWith(".tgz") -or $Lower.EndsWith(".tar.gz") -or $Lower.EndsWith(".tar.xz")) {
-    $TarTmp = "${DestDir}_tar_tmp"
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TarTmp
-    New-Item -ItemType Directory -Force -Path $TarTmp | Out-Null
-    try {
-      & $SevenZip x -y "-o$TarTmp" $ArchivePath | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw "7z failed decompressing $ArchivePath" }
-      $InnerTar = Get-ChildItem -Path $TarTmp -Filter "*.tar" | Select-Object -First 1
-      if (-not $InnerTar) {
-        $InnerTar = Get-ChildItem -Path $TarTmp -File | Select-Object -First 1
-      }
-      if (-not $InnerTar) { throw "Expected inner .tar after decompressing $ArchivePath" }
-      & $SevenZip x -y "-o$DestDir" $InnerTar.FullName | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $($InnerTar.FullName)" }
-    } finally {
-      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TarTmp
-    }
+    $ExtArgs = @(
+      "$RepoRoot\scripts\extract_selective.py",
+      "--archive", $ArchivePath,
+      "--dest", $DestDir,
+      "--preset", $Preset
+    )
+    if ($IncludeClang) { $ExtArgs += "--include-clang" }
+    python @ExtArgs
+    if ($LASTEXITCODE -ne 0) { throw "extract_selective.py failed on $ArchivePath" }
   } else {
+    $SevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+    if (-not $SevenZip) {
+      $Cand7z = "C:\Program Files\7-Zip\7z.exe"
+      if (Test-Path $Cand7z) { $SevenZip = $Cand7z }
+    }
+    if (-not $SevenZip) { throw "7z.exe is required to extract non-tar archive $ArchivePath" }
     & $SevenZip x -y "-o$DestDir" $ArchivePath | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $ArchivePath" }
   }
 }
 
-Write-Host "[build-windows] Extracting $OssArchive ..."
-Extract-Archive $OssArchive $OssExt
+Write-Host "[build-windows] Selectively extracting $OssArchive ..."
+Extract-Upstream $OssArchive $OssExt "oss-windows"
+if ($CleanupDownloads) { Remove-Item -Force -ErrorAction SilentlyContinue $OssArchive }
 
-Write-Host "[build-windows] Extracting $LlvmArchive ..."
-Extract-Archive $LlvmArchive $LlvmExt
+Write-Host "[build-windows] Selectively extracting $LlvmArchive ..."
+Extract-Upstream $LlvmArchive $LlvmExt "llvm-windows"
+if ($CleanupDownloads) { Remove-Item -Force -ErrorAction SilentlyContinue $LlvmArchive }
 
 function Find-Root([string]$BaseDir) {
   if (Test-Path (Join-Path $BaseDir "bin")) { return $BaseDir }
@@ -100,6 +95,7 @@ $PruneArgs = @(
 if ($IncludeClang) { $PruneArgs += "--include-clang" }
 python @PruneArgs
 if ($LASTEXITCODE -ne 0) { throw "prune_tools.py failed" }
+if ($CleanupDownloads) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $OssExt, $LlvmExt }
 
 $SmokeArgs = @("$RepoRoot\scripts\smoke_test.py", "--tc-root", $StageDir, "--platform", "windows-x64")
 if ($IncludeClang) { $SmokeArgs += "--expect-clang" }

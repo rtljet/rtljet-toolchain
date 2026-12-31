@@ -132,10 +132,17 @@ def _copy_elf_closure(
         return 0
     dst_lib_dir.mkdir(parents=True, exist_ok=True)
 
-    # Index direct children of src_lib_dir by filename
+    # Index direct children of src_lib_dir and immediate multiarch triple subdirs (e.g. x86_64-unknown-linux-gnu)
     lib_index: dict[str, Path] = {}
-    for item in src_lib_dir.iterdir():
-        lib_index[item.name] = item
+    for item in sorted(src_lib_dir.iterdir()):
+        if item.is_dir() and not item.is_symlink():
+            if item.name in ("clang", "yosys", "cmake", "pkgconfig"):
+                continue
+            for sub_item in sorted(item.iterdir()):
+                if ".so" in sub_item.name:
+                    lib_index.setdefault(sub_item.name, sub_item)
+        else:
+            lib_index.setdefault(item.name, item)
 
     queue: deque[Path] = deque()
     scanned: set[Path] = set()
