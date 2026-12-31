@@ -226,23 +226,34 @@ def prune_linux(
     oss_dst.mkdir(parents=True, exist_ok=True)
 
     # 1. Stage trimmed OSS CAD Suite under opt/oss-cad-suite/ (isolated private glibc!)
+    # Note: OSS CAD Suite Linux places real ELF executables (e.g. yosys, yosys-abc, verilator_bin)
+    # under lib/ as well as wrappers/symlinks under bin/ and libexec/.
     kept_oss_seeds: list[Path] = []
-    for sub in ("bin", "libexec"):
+    for sub in ("bin", "libexec", "lib"):
         src_sub = oss_root / sub
         if not src_sub.is_dir():
             continue
         for item in sorted(src_sub.iterdir()):
             if not item.name.startswith(_LINUX_OSS_KEEP_PREFIXES):
                 continue
-            dst_item = oss_dst / sub / item.name
-            _copy_entry_preserve_rel_link(item, dst_item, src_root=oss_root, dst_root=oss_dst)
-            kept_oss_seeds.append(item)
+            if item.is_dir() and not item.is_symlink():
+                shutil.copytree(item, oss_dst / sub / item.name, symlinks=True, dirs_exist_ok=True)
+                for p in item.rglob("*"):
+                    if _is_elf(p):
+                        kept_oss_seeds.append(p)
+            else:
+                dst_item = oss_dst / sub / item.name
+                newly = _copy_entry_preserve_rel_link(item, dst_item, src_root=oss_root, dst_root=oss_dst)
+                kept_oss_seeds.append(item)
+                for nf in newly:
+                    real_src = (oss_root / nf.relative_to(oss_dst)).resolve()
+                    if _is_elf(real_src):
+                        kept_oss_seeds.append(real_src)
 
     # Copy OSS CAD Suite data directories for yosys & verilator
     for rel_dir in (
         Path("share") / "yosys",
         Path("share") / "verilator",
-        Path("lib") / "yosys",
     ):
         src_d = oss_root / rel_dir
         if src_d.is_dir():

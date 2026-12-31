@@ -56,8 +56,8 @@ def _should_keep(parts: tuple[str, ...], *, preset: str, include_clang: bool) ->
         if head == "share" and len(sub) >= 2:
             return sub[1] in ("yosys", "verilator")
         if head == "lib" and len(sub) >= 2:
-            if sub[1] == "yosys":
-                return True
+            if sub[1].startswith(("yosys", "verilator")):
+                return not sub[-1].endswith(".a")
             if len(sub) == 2 and (".so" in sub[1] or sub[1].startswith("ld-linux")):
                 return not sub[1].endswith(".a")
         return False
