@@ -1,0 +1,54 @@
+name: Sync Release to Cloudflare R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing GitHub Release tag to mirror to Cloudflare R2 (e.g. 2026-12-31)"
+        required: true
+        type: string
+      update_root_registry:
+        description: "Also update top-level <public_base_url>/registry.json default_version"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  sync-r2:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download release assets from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ inputs.version }}"
+          if ! [[ "${VER}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "Invalid release tag: ${VER}" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          gh release download "${VER}" --dir dist --clobber
+          ls -lh dist
+          if [ -f dist/SHA256SUMS.txt ]; then
+            (cd dist && sha256sum -c SHA256SUMS.txt)
+          fi
+
+      - name: Upload assets to Cloudflare R2 & verify public URLs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+        run: |
+          ARGS=(--dist-dir dist --version "${{ inputs.version }}")
+          if [ "${{ inputs.update_root_registry }}" != "true" ]; then
+            ARGS+=(--no-root-registry)
+          fi
+          python3 scripts/upload_r2.py "${ARGS[@]}"

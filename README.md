@@ -36,7 +36,8 @@ rtljet toolchain install \
    - `oss_cad_tag`: Upstream `YosysHQ/oss-cad-suite-build` tag (e.g. `latest` or `2026-12-25`).
    - `llvm_version`: Upstream `llvm/llvm-project` version (default `21.1.8`).
    - `publish_release`: Set `false` for a dry-run artifact build, or `true` to create the GitHub Release with `registry.json` and `SHA256SUMS.txt`.
-4. After publication, update `DEFAULT_TOOLCHAIN_VERSION` and pinned SHA-256 values in `rtljet`'s `src/rtljet/toolchain.py`.
+4. If Cloudflare R2 secrets (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL`) are configured, the release job automatically mirrors all binary archives, corresponding source bundles, `SOURCES_MANIFEST.json`, `SHA256SUMS.txt`, and CDN-rewritten `registry.json` to R2 and verifies HTTP 200 availability. To mirror an already-published GitHub Release without rebuilding, trigger **Actions -> Sync Release to Cloudflare R2**.
+5. After publication, update `DEFAULT_TOOLCHAIN_VERSION` and pinned SHA-256 values in `rtljet`'s `src/rtljet/toolchain.py`.
 
 ## Licensing & Corresponding Source
 

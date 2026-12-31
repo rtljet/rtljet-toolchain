@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default="rtljet/rtljet-toolchain", help="GitHub owner/repo")
     ap.add_argument("--dist-dir", required=True, type=Path, help="Directory containing built archives & build-meta JSONs")
     ap.add_argument("--out-dir", required=True, type=Path, help="Directory to write registry.json, SHA256SUMS.txt, RELEASE_NOTES.md")
+    ap.add_argument("--cdn-base-url", default="", help="Optional CDN mirror base URL (e.g. Cloudflare R2 custom domain)")
     args = ap.parse_args(argv)
 
     archives = sorted(p for p in args.dist_dir.iterdir() if p.is_file() and _is_binary_archive(p.name))
@@ -168,6 +169,16 @@ def main(argv: list[str] | None = None) -> int:
         "```",
         "",
     ])
+    cdn_base = args.cdn_base_url.strip().rstrip("/")
+    if cdn_base:
+        notes_lines.extend([
+            "Or via the Cloudflare R2 CDN mirror:",
+            "",
+            "```bash",
+            f"rtljet toolchain install --registry {cdn_base}/{args.version}/registry.json",
+            "```",
+            "",
+        ])
     notes_path.write_text("\n".join(notes_lines), encoding="utf-8")
     print(f"[registry] Generated {reg_path}, {sha_path}, {notes_path}")
     return 0

@@ -159,12 +159,19 @@ jobs:
           ls -lh "dist/rtljet-toolchain-windows-x64-sources-${VER}.tar" dist/SOURCES_MANIFEST.json
 
       - name: Generate registry.json, SHA256SUMS.txt & RELEASE_NOTES.md
+        env:
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
-          python3 scripts/gen_registry.py \
-            --version "${{ needs.resolve-version.outputs.version }}" \
-            --repo "${{ github.repository }}" \
-            --dist-dir dist \
+          GEN_ARGS=(
+            --version "${{ needs.resolve-version.outputs.version }}"
+            --repo "${{ github.repository }}"
+            --dist-dir dist
             --out-dir release_meta
+          )
+          if [ -n "${R2_PUBLIC_BASE_URL}" ]; then
+            GEN_ARGS+=(--cdn-base-url "${R2_PUBLIC_BASE_URL}")
+          fi
+          python3 scripts/gen_registry.py "${GEN_ARGS[@]}"
           cp release_meta/registry.json release_meta/SHA256SUMS.txt dist/
           (cd dist && sha256sum -c SHA256SUMS.txt)
           cat release_meta/registry.json
@@ -200,3 +207,20 @@ jobs:
             dist/SHA256SUMS.txt \
             --title "RTLJet Toolchain ${VER}" \
             --notes-file release_meta/RELEASE_NOTES.md
+
+      - name: Sync release assets to Cloudflare R2 CDN (optional)
+        if: ${{ inputs.publish_release }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+        run: |
+          if [ -z "${R2_ACCOUNT_ID}" ] || [ -z "${R2_ACCESS_KEY_ID}" ] || [ -z "${R2_SECRET_ACCESS_KEY}" ] || [ -z "${R2_BUCKET}" ] || [ -z "${R2_PUBLIC_BASE_URL}" ]; then
+            echo "[r2] R2 secrets not configured; skipping Cloudflare R2 mirror sync."
+            exit 0
+          fi
+          python3 scripts/upload_r2.py \
+            --dist-dir dist \
+            --version "${{ needs.resolve-version.outputs.version }}"
