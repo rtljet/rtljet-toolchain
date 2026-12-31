@@ -1,0 +1,173 @@
+name: Build & Release Toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (blank = UTC YYYY-MM-DD)"
+        required: false
+        default: ""
+        type: string
+      oss_cad_tag:
+        description: "Upstream YosysHQ/oss-cad-suite-build tag ('latest' or YYYY-MM-DD)"
+        required: false
+        default: "latest"
+        type: string
+      llvm_version:
+        description: "Upstream llvm/llvm-project version (e.g. 21.1.8)"
+        required: false
+        default: "21.1.8"
+        type: string
+      include_windows_clang:
+        description: "Include clang.exe in Windows x64 zip (adds ~40 MiB)"
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: "Publish GitHub Release (false = dry-run Actions artifacts only)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Compute release version tag
+        id: ver
+        shell: bash
+        run: |
+          VER="${{ inputs.version }}"
+          if [ -z "${VER}" ]; then
+            VER="$(date -u +%Y-%m-%d)"
+          fi
+          if ! [[ "${VER}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "Invalid version tag: ${VER}" >&2
+            exit 1
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${VER}"
+
+  build-linux:
+    needs: [resolve-version]
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Install build & verification tools in Ubuntu 22.04 container
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git python3 perl binutils xz-utils tar file
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build, prune & clean-room smoke test Linux x64 toolchain
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOOLCHAIN_VERSION: ${{ needs.resolve-version.outputs.version }}
+          OSS_CAD_TAG: ${{ inputs.oss_cad_tag }}
+          LLVM_VERSION: ${{ inputs.llvm_version }}
+        run: |
+          chmod +x scripts/build_linux.sh
+          ./scripts/build_linux.sh
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-x64
+          path: |
+            dist/rtljet-toolchain-linux-x64-*.tar.xz
+            dist/linux-x64.meta.json
+          retention-days: 14
+
+  build-windows:
+    needs: [resolve-version]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build, prune & clean-room smoke test Windows x64 toolchain
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOOLCHAIN_VERSION: ${{ needs.resolve-version.outputs.version }}
+          OSS_CAD_TAG: ${{ inputs.oss_cad_tag }}
+          LLVM_VERSION: ${{ inputs.llvm_version }}
+          INCLUDE_WINDOWS_CLANG: ${{ inputs.include_windows_clang }}
+        run: |
+          ./scripts/build_windows.ps1
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x64
+          path: |
+            dist/rtljet-toolchain-windows-x64-*.zip
+            dist/windows-x64.meta.json
+          retention-days: 14
+
+  release:
+    needs: [resolve-version, build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate registry.json, SHA256SUMS.txt & RELEASE_NOTES.md
+        run: |
+          python3 scripts/gen_registry.py \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --dist-dir dist \
+            --out-dir release_meta
+          cp release_meta/registry.json release_meta/SHA256SUMS.txt dist/
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          cat release_meta/registry.json
+
+      - name: Upload combined release metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-metadata-${{ needs.resolve-version.outputs.version }}
+          path: |
+            release_meta/registry.json
+            release_meta/SHA256SUMS.txt
+            release_meta/RELEASE_NOTES.md
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ needs.resolve-version.outputs.version }}"
+          if gh release view "${VER}" >/dev/null 2>&1; then
+            echo "Release ${VER} already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "${VER}" \
+            dist/rtljet-toolchain-linux-x64-*.tar.xz \
+            dist/rtljet-toolchain-windows-x64-*.zip \
+            dist/registry.json \
+            dist/SHA256SUMS.txt \
+            --title "RTLJet Toolchain ${VER}" \
+            --notes-file release_meta/RELEASE_NOTES.md
