@@ -133,7 +133,12 @@ def resolve_oss_cad(platform_key: str, tag: str) -> tuple[str, dict[str, Any]]:
     if platform_key == "linux-x64":
         pats = [r"oss-cad-suite-linux-x64-\d+\.tgz", r"oss-cad-suite-linux-x64-.*\.tar\.gz"]
     elif platform_key == "windows-x64":
-        pats = [r"oss-cad-suite-windows-x64-\d+\.exe", r"oss-cad-suite-windows-x64-.*\.zip"]
+        pats = [
+            r"oss-cad-suite-windows-x64-\d+\.tgz",
+            r"oss-cad-suite-windows-x64-.*\.tar\.gz",
+            r"oss-cad-suite-windows-x64-\d+\.exe",
+            r"oss-cad-suite-windows-x64-.*\.zip",
+        ]
     else:
         raise ValueError(f"Unsupported platform_key: {platform_key!r}")
     asset = _pick_asset(assets, pats, label=f"oss-cad-suite ({platform_key}, {resolved_tag})")

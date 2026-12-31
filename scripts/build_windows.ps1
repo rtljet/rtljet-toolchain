@@ -33,9 +33,8 @@ $LlvmArchive = $Meta.llvm.local_path
 
 $OssExt = Join-Path $ExtDir "oss"
 $LlvmExt = Join-Path $ExtDir "llvm"
-$LlvmTarTmp = Join-Path $ExtDir "llvm_tar"
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $OssExt, $LlvmExt, $LlvmTarTmp
-New-Item -ItemType Directory -Force -Path $OssExt, $LlvmExt, $LlvmTarTmp | Out-Null
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $OssExt, $LlvmExt
+New-Item -ItemType Directory -Force -Path $OssExt, $LlvmExt | Out-Null
 
 $SevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
 if (-not $SevenZip) {
@@ -44,18 +43,36 @@ if (-not $SevenZip) {
 }
 if (-not $SevenZip) { throw "7z.exe is required to extract Windows upstream archives" }
 
+function Extract-Archive([string]$ArchivePath, [string]$DestDir) {
+  $Lower = $ArchivePath.ToLowerInvariant()
+  if ($Lower.EndsWith(".tgz") -or $Lower.EndsWith(".tar.gz") -or $Lower.EndsWith(".tar.xz")) {
+    $TarTmp = "${DestDir}_tar_tmp"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TarTmp
+    New-Item -ItemType Directory -Force -Path $TarTmp | Out-Null
+    try {
+      & $SevenZip x -y "-o$TarTmp" $ArchivePath | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "7z failed decompressing $ArchivePath" }
+      $InnerTar = Get-ChildItem -Path $TarTmp -Filter "*.tar" | Select-Object -First 1
+      if (-not $InnerTar) {
+        $InnerTar = Get-ChildItem -Path $TarTmp -File | Select-Object -First 1
+      }
+      if (-not $InnerTar) { throw "Expected inner .tar after decompressing $ArchivePath" }
+      & $SevenZip x -y "-o$DestDir" $InnerTar.FullName | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $($InnerTar.FullName)" }
+    } finally {
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TarTmp
+    }
+  } else {
+    & $SevenZip x -y "-o$DestDir" $ArchivePath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $ArchivePath" }
+  }
+}
+
 Write-Host "[build-windows] Extracting $OssArchive ..."
-& $SevenZip x -y "-o$OssExt" $OssArchive | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $OssArchive" }
+Extract-Archive $OssArchive $OssExt
 
 Write-Host "[build-windows] Extracting $LlvmArchive ..."
-& $SevenZip x -y "-o$LlvmTarTmp" $LlvmArchive | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "7z failed decompressing $LlvmArchive" }
-$LlvmTar = Get-ChildItem -Path $LlvmTarTmp -Filter "*.tar" | Select-Object -First 1
-if (-not $LlvmTar) { throw "Expected .tar inside $LlvmTarTmp" }
-& $SevenZip x -y "-o$LlvmExt" $LlvmTar.FullName | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $($LlvmTar.FullName)" }
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $LlvmTarTmp
+Extract-Archive $LlvmArchive $LlvmExt
 
 function Find-Root([string]$BaseDir) {
   if (Test-Path (Join-Path $BaseDir "bin")) { return $BaseDir }
