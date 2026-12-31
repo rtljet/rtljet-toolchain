@@ -525,12 +525,15 @@ def _patch_windows_verilated_mk(verilated_mk: Path, *, has_libatomic: bool = Tru
         txt = re.sub(r"(?<==)[ \t]*-latomic(?=[ \t\r]|$)", "", txt, flags=re.MULTILINE)
         print("[prune-windows] libatomic not found in UCRT64; stripped -latomic from verilated.mk")
 
-    # Append directly to LDFLAGS (works across all Verilator 5.x versions regardless of CFG_LDFLAGS_VERILATED)
+    # Append directly to CPPFLAGS/LDFLAGS (works across all Verilator 5.x versions):
+    # -DVL_TIME_CONTEXT avoids PE/COFF undefined weak symbol errors on legacy sc_time_stamp()
+    # -static-libgcc -static-libstdc++ ensures compiled V<top>.exe runs without MinGW DLLs
     static_marker = "# rtljet-toolchain standalone runtime linkage"
     if static_marker not in txt:
         txt = (
             txt.rstrip()
             + f"\n\n{static_marker}\n"
+            + "CPPFLAGS += -DVL_TIME_CONTEXT\n"
             + "LDFLAGS += -static-libgcc -static-libstdc++\n"
         )
     verilated_mk.write_text(txt, encoding="utf-8")
